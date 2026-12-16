@@ -76,9 +76,22 @@ sudo ./packaging/install.sh --dry-run   # shows exactly what would change
 sudo ./packaging/install.sh
 ```
 
-**Arch Linux:** a `PKGBUILD` is in [`packaging/arch/`](packaging/arch). Build and install it with
-`makepkg -si`, then run `sudo systemctl enable --now ideapad-controld.service`. Packages install
-to `/usr/bin`, so remove any copy installed with `install.sh` first. (AUR submission is planned.)
+**Arch Linux, prebuilt (no Rust needed):** download the package and its `.sha256` from the
+[latest release](https://github.com/AnimeshMudit/ideapad-control/releases/latest), then:
+
+```bash
+sha256sum -c ideapad-control-*.pkg.tar.zst.sha256
+sudo pacman -U ./ideapad-control-*.pkg.tar.zst
+sudo systemctl enable --now ideapad-controld.service
+```
+
+**Arch Linux, from source:** a `PKGBUILD` is in [`packaging/arch/`](packaging/arch). Build and
+install it with `makepkg -si`, then enable the service as above. Packages install to `/usr/bin`,
+so remove any copy installed with `install.sh` first. (AUR submission is planned.)
+
+Maintainers: `packaging/arch/build-release.sh [--ref <git-ref>] [--out <dir>]` builds the portable
+release package (generic x86-64 code, no build-machine paths or package list inside) and writes a
+`.sha256` next to it. It installs nothing.
 
 The script install puts files in `/usr/local/bin`, plus one systemd unit, one D-Bus policy and
 one polkit action. It never changes any hardware setting. Remove everything with:
