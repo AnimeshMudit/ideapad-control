@@ -2,8 +2,9 @@
 
 A hardware control panel for Lenovo IdeaPad laptops on Linux, written in Rust.
 It covers the everyday things Lenovo Vantage does on Windows: power profile,
-battery charging limits, CPU boost, keyboard backlight and Fn lock, plus live
-graphs and battery-wear tracking.
+battery charging limits, CPU boost, keyboard backlight, Fn lock, camera power and
+USB charging, an **auto power mode** that maxes everything out while plugged in,
+plus live graphs and battery-wear tracking.
 
 > **Not affiliated with Lenovo or AMD.** "Lenovo", "IdeaPad" and "Vantage" are
 > trademarks of their owners. This project only talks to standard Linux kernel
@@ -39,6 +40,14 @@ Full-page captures from a real run on the tested machine (15-minute history wind
 | Battery | Conservation mode | `ideapad-laptop` (`conservation_mode`) |
 | CPU | Boost on/off | `cpufreq/boost` |
 | Keyboard | Backlight level, Fn lock | LED class, `ideapad-laptop` (`fn_lock`) |
+| Ports | Camera power, always-on USB charging | `ideapad-laptop` (`camera_power`, `usb_charging`) |
+
+**Auto power mode** (off by default) runs in the daemon, so it works with the window
+closed. When the charger is plugged in it saves your current power profile, CPU boost
+and charge type, then switches to Performance, boost on and Fast charging. When you
+unplug, it puts back exactly what was saved. The temporary maximum is never written to
+the saved settings, so a reboot cannot mistake it for your preference, and the saved
+values survive a crash or reboot while plugged in. Conservation mode is never touched.
 
 Also: one-click **presets**, a filterable **sensor browser**, and a background
 **history recorder** (temperatures, power, battery charge for 24 h) with
@@ -107,6 +116,8 @@ ideapad-control status                    # all readings (add --json)
 ideapad-control controls                  # what can be changed and the allowed values
 ideapad-control set profile balanced --dry-run
 ideapad-control set profile balanced      # asks for authorization via polkit
+ideapad-control auto on                   # maximum performance while plugged in (off to disable)
+ideapad-control auto status
 ```
 
 or open **IdeaPad Control** from your application menu.

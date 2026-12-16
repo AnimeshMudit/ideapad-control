@@ -1,3 +1,4 @@
+mod auto;
 mod dbus;
 mod history;
 mod service;
@@ -123,6 +124,10 @@ async fn run(cfg: Config) -> Result<(), Box<dyn std::error::Error>> {
         }
     }
 
+    // Watch the charger. The first poll acts on the state found at startup (a snapshot left by a
+    // crash or reboot is restored or re-applied); later polls act only on plug/unplug.
+    spawn_charger_watch(worker.clone());
+
     let auth = if dev { Auth::AllowAll } else { Auth::Polkit };
     let builder = if dev { zbus::connection::Builder::session() } else { zbus::connection::Builder::system() };
     let _conn = builder
@@ -138,6 +143,20 @@ async fn run(cfg: Config) -> Result<(), Box<dyn std::error::Error>> {
     );
     std::future::pending::<()>().await;
     Ok(())
+}
+
+/// Poll the charger state on the worker thread (a cheap sysfs read) and let auto power mode react.
+fn spawn_charger_watch(worker: Arc<Worker>) {
+    std::thread::Builder::new()
+        .name("ideapad-controld-charger".into())
+        .spawn(move || loop {
+            match worker.call(|s| s.auto_poll()) {
+                Some(log) => log.iter().for_each(|l| eprintln!("ideapad-controld: auto: {l}")),
+                None => return, // worker is gone; nothing left to watch
+            }
+            std::thread::sleep(Duration::from_secs(2));
+        })
+        .expect("spawn charger watch thread");
 }
 
 fn unix_now() -> u64 {

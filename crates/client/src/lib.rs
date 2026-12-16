@@ -15,6 +15,9 @@ pub enum Bus {
 /// (id, description, allowed values, current value, supported)
 pub type ControlRow = (String, String, Vec<String>, String, bool);
 
+/// (enabled, charger plugged in, maximum currently applied)
+pub type AutoRow = (bool, bool, bool);
+
 /// (timestamp, cpu °C, gpu °C, gpu W, battery %, battery W, charging). Missing values are NaN.
 pub type SampleRow = (u64, f64, f64, f64, f64, f64, bool);
 
@@ -100,5 +103,15 @@ impl Client {
     /// (previous, current, changed)
     pub fn set(&self, id: &str, value: &str) -> Result<(String, String, bool), String> {
         block_on(self.proxy.call("Set", &(id, value))).map_err(err_text)
+    }
+
+    /// Auto power mode: (enabled, charger plugged in, maximum currently applied).
+    pub fn auto_status(&self) -> Result<AutoRow, String> {
+        block_on(self.proxy.call("AutoStatus", &())).map_err(err_text)
+    }
+
+    /// Turn auto power mode on or off. Needs authorisation. Returns the new status.
+    pub fn auto_set(&self, enabled: bool) -> Result<AutoRow, String> {
+        block_on(self.proxy.call("AutoSet", &(enabled,))).map_err(err_text)
     }
 }

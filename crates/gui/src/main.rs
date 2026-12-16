@@ -31,7 +31,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 use theme::{AMBER, BLUE, FAINT, GREEN, MONO, MUTED, PEACH};
-use ideapad_control_client::{Bus, Client, ControlRow, HealthRow, SampleRow};
+use ideapad_control_client::{AutoRow, Bus, Client, ControlRow, HealthRow, SampleRow};
 use ideapad_control_core::{collect, Reading, Sysfs, Value};
 
 type Report = Vec<(&'static str, Vec<Reading>)>;
@@ -120,6 +120,10 @@ enum Message {
     ControlsLoaded(Result<Vec<ControlRow>, String>),
     Set(&'static str, &'static str),
     SetDone(Result<(String, String, String, bool), String>),
+    /// Auto power mode status arrived (an error means the daemon is too old to have it).
+    AutoLoaded(Result<AutoRow, String>),
+    AutoToggle(bool),
+    AutoDone(Result<AutoRow, String>),
     Preset(usize),
     Window(u64),
     Page(Page),
@@ -143,6 +147,8 @@ struct App {
     report: Report,
     client: Option<Arc<Client>>,
     controls: Vec<ControlRow>,
+    /// Auto power mode: (enabled, charger plugged in, maximum applied). `None` if the daemon lacks it.
+    auto: Option<AutoRow>,
     status: String,
     busy: bool,
     page: Page,
@@ -199,6 +205,7 @@ impl App {
             report: collect(&Sysfs::system()),
             client: None,
             controls: Vec::new(),
+            auto: None,
             status: String::new(),
             busy: false,
             page,
@@ -241,6 +248,11 @@ impl App {
     fn load_controls(client: &Arc<Client>) -> Task<Message> {
         let c = client.clone();
         Task::perform(blocking(move || c.list()), Message::ControlsLoaded)
+    }
+
+    fn load_auto(client: &Arc<Client>) -> Task<Message> {
+        let c = client.clone();
+        Task::perform(blocking(move || c.auto_status()), Message::AutoLoaded)
     }
 
     fn load_history(client: &Arc<Client>, window: u64) -> Task<Message> {
@@ -290,7 +302,7 @@ impl App {
                 };
                 let net = match &self.client {
                     Some(c) => {
-                        let controls = Self::load_controls(c);
+                        let controls = Task::batch([Self::load_controls(c), Self::load_auto(c)]);
                         if self.ticks % HISTORY_EVERY_TICKS == 0 {
                             Task::batch([controls, Self::load_history(c, self.window)])
                         } else {
@@ -339,9 +351,10 @@ impl App {
             Message::Connected(c) => {
                 self.client = c;
                 match &self.client {
-                    Some(c) => Task::batch([Self::load_controls(c), Self::load_history(c, self.window)]),
+                    Some(c) => Task::batch([Self::load_controls(c), Self::load_auto(c), Self::load_history(c, self.window)]),
                     None => {
                         self.controls.clear();
+                        self.auto = None;
                         Task::none()
                     }
                 }
@@ -389,6 +402,42 @@ impl App {
                 self.client = None;
                 self.controls.clear();
                 Task::none()
+            }
+            Message::AutoLoaded(Ok(row)) => {
+                if !self.busy {
+                    self.auto = Some(row);
+                }
+                Task::none()
+            }
+            Message::AutoLoaded(Err(_)) => {
+                self.auto = None;
+                Task::none()
+            }
+            Message::AutoToggle(on) => {
+                let Some(c) = self.client.clone() else { return Task::none() };
+                self.queue.clear();
+                self.preset_name = "";
+                self.busy = true;
+                self.status = "Waiting for authorization…".into();
+                if let Some(a) = self.auto.as_mut() {
+                    a.0 = on; // show the change at once; a refusal snaps back below
+                }
+                Task::perform(blocking(move || c.auto_set(on)), Message::AutoDone)
+            }
+            Message::AutoDone(result) => {
+                self.busy = false;
+                match result {
+                    Ok(row) => {
+                        self.status = if row.0 { "Auto power mode on".into() } else { "Auto power mode off".into() };
+                        self.auto = Some(row);
+                    }
+                    Err(e) => self.status = format!("Not changed: {e}"),
+                }
+                match &self.client {
+                    // Turning it on or off while plugged in changes real settings, so reload both.
+                    Some(c) => Task::batch([Self::load_controls(c), Self::load_auto(c)]),
+                    None => Task::none(),
+                }
             }
             Message::Set(id, value) => {
                 self.queue.clear();
@@ -522,6 +571,9 @@ impl App {
                     self.aim(&id, v, current == *v, at);
                 }
             }
+        }
+        if let Some((enabled, ..)) = self.auto {
+            self.aim("sw", "auto-power", enabled, at);
         }
         if self.status != self.status_seen {
             self.status_seen = self.status.clone();
@@ -712,7 +764,7 @@ impl App {
 
         let cpu = panel(
             column![
-                head("CPU & keyboard", "Fine-tune processor boost clocks, keyboard illumination, and function keys.", space::horizontal().into()),
+                head("CPU, keyboard & ports", "Processor boost clocks, keyboard, function keys, camera and USB power.", space::horizontal().into()),
                 divider(),
                 self.switch("cpu-boost", "CPU boost clocks", "Boost off runs cooler with longer battery life, at a lower peak frequency."),
                 divider(),
@@ -728,12 +780,16 @@ impl App {
                 .align_y(Alignment::Center),
                 divider(),
                 self.switch("fn-lock", "Fn lock", "Use the F-keys as F1–F12 without holding Fn."),
+                divider(),
+                self.switch("camera-power", "Camera power", "Off cuts power to the webcam completely."),
+                divider(),
+                self.switch("usb-charging", "Always-on USB charging", "Ports keep charging phones and other devices while the laptop is off."),
             ]
             .spacing(14),
         );
 
         let left = column![power, battery, cpu].spacing(16).width(Length::FillPortion(5));
-        let right = column![self.presets_panel(), self.snapshot_panel()].spacing(16).width(Length::FillPortion(3));
+        let right = column![self.presets_panel(), self.auto_panel(), self.snapshot_panel()].spacing(16).width(Length::FillPortion(3));
 
         let fade = self.status_anim.interpolate_with(|v| v, self.now);
         let status = text(if self.status.is_empty() { " ".to_string() } else { self.status.clone() }).size(13).color(Color { a: MUTED.a * fade, ..MUTED });
@@ -760,6 +816,35 @@ impl App {
                 column(cards).spacing(10),
             ]
             .spacing(10),
+        )
+    }
+
+    fn auto_panel(&self) -> Element<'_, Message> {
+        let (enabled, plugged, active) = self.auto.unwrap_or((false, false, false));
+        let can = self.client.is_some() && !self.busy && self.auto.is_some();
+        let switch = self.switch_widget("auto-power", enabled, can, Message::AutoToggle(!enabled));
+        if self.auto.is_none() {
+            return panel(head("Auto power mode", "Needs the daemon (reinstall it if this stays unavailable).", text("Not available").size(13).color(FAINT).into()));
+        }
+        let state = if active {
+            "Maximum applied"
+        } else if enabled {
+            "Waiting for charger"
+        } else {
+            "Off"
+        };
+        panel(
+            column![
+                head("Auto power mode", "Plug in for maximum performance. Unplug and your settings come back as they were.", switch),
+                divider(),
+                row![
+                    info_tile("Charger", if plugged { "plugged in".into() } else { "on battery".into() }),
+                    info_tile("State", state.into()),
+                ]
+                .spacing(10),
+                text("On plug-in: Performance profile, CPU boost on, Fast charging. Conservation mode is never changed.").size(12).color(MUTED),
+            ]
+            .spacing(14),
         )
     }
 
@@ -830,8 +915,12 @@ impl App {
 
     /// A sliding on/off switch built from plain widgets, so the knob and colour can be eased.
     fn switch_control(&self, id: &'static str, on: bool) -> Element<'_, Message> {
-        let enabled = self.can_act(id);
-        let p = self.glow("sw", id, on);
+        self.switch_widget(id, on, self.can_act(id), Message::Set(id, if on { "off" } else { "on" }))
+    }
+
+    /// The switch itself: `key` names its animation, `press` is sent when it is clicked while `enabled`.
+    fn switch_widget(&self, key: &'static str, on: bool, enabled: bool, press: Message) -> Element<'_, Message> {
+        let p = self.glow("sw", key, on);
         let knob = container(space::vertical()).width(18).height(18).style(theme::switch_knob(p, enabled));
         let track = container(row![space::horizontal().width(Length::Fixed(3.0 + 20.0 * p)), knob].align_y(Alignment::Center))
             .width(44)
@@ -839,7 +928,7 @@ impl App {
             .align_y(Alignment::Center)
             .style(theme::switch_track(p, enabled));
         let b = button(track).padding(0).style(theme::bare_button);
-        if enabled { b.on_press(Message::Set(id, if on { "off" } else { "on" })) } else { b }.into()
+        if enabled { b.on_press(press) } else { b }.into()
     }
 
     // ------------------------------------------------------------ metrics
@@ -1272,6 +1361,32 @@ mod tests {
         let now = std::time::Instant::now();
         assert!(a.animating(now));
         assert!(!a.animating(now + Duration::from_secs(2)));
+    }
+
+    #[test]
+    fn auto_power_status_is_shown_and_its_switch_eases_when_it_changes() {
+        let mut a = app();
+        let _ = a.update(Message::AutoLoaded(Ok((false, true, false))));
+        assert_eq!(a.auto, Some((false, true, false)));
+        assert!(!a.animating(std::time::Instant::now()), "first sight must not animate");
+        let _ = a.update(Message::AutoLoaded(Ok((true, true, true))));
+        assert!(a.animating(std::time::Instant::now()), "turning it on eases the switch");
+        let _ = a.update(Message::AutoLoaded(Err("unknown method".into())));
+        assert_eq!(a.auto, None, "an older daemon without auto power just hides the feature");
+    }
+
+    #[test]
+    fn a_refresh_that_races_a_toggle_does_not_undo_it() {
+        let mut a = app();
+        a.auto = Some((false, false, false));
+        a.busy = true;
+        let _ = a.update(Message::AutoLoaded(Ok((false, false, false))));
+        a.auto = Some((true, false, false));
+        let _ = a.update(Message::AutoLoaded(Ok((false, false, false))));
+        assert_eq!(a.auto, Some((true, false, false)), "stale answers are ignored while a change is in flight");
+        let _ = a.update(Message::AutoDone(Err("not authorized".into())));
+        assert!(a.status.starts_with("Not changed"));
+        assert!(!a.busy);
     }
 
     #[test]

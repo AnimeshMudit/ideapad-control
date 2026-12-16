@@ -10,6 +10,7 @@ USAGE:
     ideapad-control status [--json] [--root <dir>]
     ideapad-control controls [--direct] [--bus session] [--root <dir>]
     ideapad-control set <control> <value> [--dry-run] [--direct] [--bus session] [--root <dir>]
+    ideapad-control auto [on|off|status] [--bus session]
 
 OPTIONS:
     --json         machine-readable output (status)
@@ -22,12 +23,16 @@ OPTIONS:
 `controls` and `set` go through the ideapad-controld daemon when it is running, which
 asks polkit for permission. If it isn't running they fall back to direct mode.
 Run `ideapad-control controls` to list controls and their allowed values.
+
+`auto` is auto power mode (needs the daemon): while the charger is plugged in everything runs at
+maximum (performance profile, CPU boost, fast charging); unplugging puts back exactly what was
+set before. Conservation mode is never touched. Off by default; `auto on` / `auto off` change it.
 ";
 
 fn main() -> ExitCode {
     let mut args = std::env::args().skip(1);
     let cmd = match args.next() {
-        Some(c) if matches!(c.as_str(), "status" | "controls" | "set") => c,
+        Some(c) if matches!(c.as_str(), "status" | "controls" | "set" | "auto") => c,
         Some(c) if c == "-h" || c == "--help" => {
             print!("{USAGE}");
             return ExitCode::SUCCESS;
@@ -91,6 +96,7 @@ fn main() -> ExitCode {
             }
             ExitCode::SUCCESS
         }
+        "auto" => auto_power(client.as_ref(), &positional),
         "controls" => match &client {
             Some(c) => controls_via_daemon(c),
             None => list_controls(&fs),
@@ -101,6 +107,30 @@ fn main() -> ExitCode {
             }
             set_control(&fs, client.as_ref(), &positional, dry_run)
         }
+    }
+}
+
+fn auto_power(client: Option<&Client>, args: &[String]) -> ExitCode {
+    let Some(c) = client else {
+        return fail_msg("auto power mode needs the ideapad-controld daemon, which is not running");
+    };
+    let result = match args.first().map(String::as_str) {
+        None | Some("status") => c.auto_status(),
+        Some("on") => c.auto_set(true),
+        Some("off") => c.auto_set(false),
+        Some(other) => {
+            eprintln!("auto: expected on, off or status, got '{other}'");
+            return ExitCode::from(2);
+        }
+    };
+    match result {
+        Ok((enabled, plugged, active)) => {
+            println!("auto power mode: {}", if enabled { "on" } else { "off" });
+            println!("charger:         {}", if plugged { "plugged in" } else { "on battery" });
+            println!("maximum applied: {}", if active { "yes (your previous settings are saved and come back on unplug)" } else { "no" });
+            ExitCode::SUCCESS
+        }
+        Err(e) => fail_msg(&e),
     }
 }
 

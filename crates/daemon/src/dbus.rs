@@ -132,23 +132,54 @@ impl Iface {
         #[zbus(header)] hdr: zbus::message::Header<'_>,
         #[zbus(connection)] conn: &zbus::Connection,
     ) -> fdo::Result<(String, String, bool)> {
-        if self.auth == Auth::Polkit {
-            let sender = hdr
-                .sender()
-                .ok_or_else(|| fdo::Error::AccessDenied("caller has no bus name".into()))?
-                .to_string();
-            match polkit_allows(conn, &sender).await {
-                Ok(true) => {}
-                Ok(false) => return Err(fdo::Error::AccessDenied(format!("not authorized for {POLKIT_ACTION}"))),
-                Err(e) => {
-                    eprintln!("ideapad-controld: polkit check failed, denying: {e}");
-                    return Err(fdo::Error::AccessDenied("authorization check unavailable".into()));
-                }
-            }
-        }
+        self.authorize(&hdr, conn).await?;
         // {:?} escapes newlines/control chars so a caller cannot forge log lines.
         eprintln!("ideapad-controld: set {id:?}={value:?} (requested by {})", hdr.sender().map(|s| s.as_str()).unwrap_or("?"));
         let a = self.worker.call(move |s| s.set(&id, &value)).ok_or_else(worker_gone)?.map_err(to_fdo)?;
         Ok((a.previous, a.current, a.changed))
+    }
+
+    /// Auto power mode: (enabled, charger plugged in, maximum currently applied). Read-only.
+    async fn auto_status(&self) -> fdo::Result<(bool, bool, bool)> {
+        let s = self.worker.call(|s| s.auto_status()).ok_or_else(worker_gone)?;
+        Ok((s.enabled, s.plugged, s.active))
+    }
+
+    /// Turn auto power mode on or off. Needs polkit authorisation. Returns the new status.
+    async fn auto_set(
+        &self,
+        enabled: bool,
+        #[zbus(header)] hdr: zbus::message::Header<'_>,
+        #[zbus(connection)] conn: &zbus::Connection,
+    ) -> fdo::Result<(bool, bool, bool)> {
+        self.authorize(&hdr, conn).await?;
+        eprintln!("ideapad-controld: auto power {} (requested by {})", if enabled { "on" } else { "off" }, hdr.sender().map(|s| s.as_str()).unwrap_or("?"));
+        let (log, s) = self
+            .worker
+            .call(move |s| {
+                let log = s.auto_set_enabled(enabled);
+                (log, s.auto_status())
+            })
+            .ok_or_else(worker_gone)?;
+        log.iter().for_each(|l| eprintln!("ideapad-controld: auto: {l}"));
+        Ok((s.enabled, s.plugged, s.active))
+    }
+}
+
+impl Iface {
+    /// Fails closed: if polkit can't be asked, the answer is no.
+    async fn authorize(&self, hdr: &zbus::message::Header<'_>, conn: &zbus::Connection) -> fdo::Result<()> {
+        if self.auth != Auth::Polkit {
+            return Ok(());
+        }
+        let sender = hdr.sender().ok_or_else(|| fdo::Error::AccessDenied("caller has no bus name".into()))?.to_string();
+        match polkit_allows(conn, &sender).await {
+            Ok(true) => Ok(()),
+            Ok(false) => Err(fdo::Error::AccessDenied(format!("not authorized for {POLKIT_ACTION}"))),
+            Err(e) => {
+                eprintln!("ideapad-controld: polkit check failed, denying: {e}");
+                Err(fdo::Error::AccessDenied("authorization check unavailable".into()))
+            }
+        }
     }
 }

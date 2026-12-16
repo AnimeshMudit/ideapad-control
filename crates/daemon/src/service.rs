@@ -5,6 +5,7 @@ use std::io;
 use std::path::PathBuf;
 use ideapad_control_core::control::{Applied, Control, Error as ControlError, Plan};
 use ideapad_control_core::Sysfs;
+use crate::auto::{plugged_in, AutoPower, Status as AutoStatus};
 
 #[derive(Debug)]
 pub enum SvcError {
@@ -39,11 +40,13 @@ pub struct Service {
     fs: Sysfs,
     controls: Vec<Box<dyn Control>>,
     state_path: Option<PathBuf>,
+    auto: AutoPower,
 }
 
 impl Service {
     pub fn new(fs: Sysfs, controls: Vec<Box<dyn Control>>, state_path: Option<PathBuf>) -> Self {
-        Self { fs, controls, state_path }
+        let auto = AutoPower::load(state_path.as_ref().map(|p| p.with_file_name("auto")));
+        Self { fs, controls, state_path, auto }
     }
 
     fn find(&self, id: &str) -> Result<&dyn Control, SvcError> {
@@ -95,6 +98,36 @@ impl Service {
             }
         }
         Ok(applied)
+    }
+
+    /// Apply without remembering the value. Used by auto power mode, whose temporary maximum
+    /// must never be mistaken for the user's own preference at the next boot.
+    pub fn apply_unsaved(&self, id: &str, value: &str) -> Result<Applied, SvcError> {
+        Ok(self.find(id)?.apply(&self.fs, value)?)
+    }
+
+    // ------------------------------------------------ auto power mode
+
+    pub fn auto_status(&self) -> AutoStatus {
+        AutoStatus { enabled: self.auto.enabled(), plugged: plugged_in(&self.fs), active: self.auto.active() }
+    }
+
+    /// Turn auto power mode on or off. Returns log lines describing what changed.
+    pub fn auto_set_enabled(&mut self, on: bool) -> Vec<String> {
+        let plugged = plugged_in(&self.fs);
+        let mut auto = std::mem::take(&mut self.auto);
+        let log = auto.set_enabled(self, on, plugged);
+        self.auto = auto;
+        log
+    }
+
+    /// Timer tick: reacts only when the charger was plugged or unplugged since last time.
+    pub fn auto_poll(&mut self) -> Vec<String> {
+        let plugged = plugged_in(&self.fs);
+        let mut auto = std::mem::take(&mut self.auto);
+        let log = auto.poll(self, plugged);
+        self.auto = auto;
+        log
     }
 
     /// Re-apply saved settings (boot, resume). Failures are reported, never fatal.
