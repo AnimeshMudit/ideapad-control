@@ -18,6 +18,9 @@ pub type ControlRow = (String, String, Vec<String>, String, bool);
 /// (enabled, charger plugged in, maximum currently applied)
 pub type AutoRow = (bool, bool, bool);
 
+/// Battery saver: (enabled, level in percent, applied right now)
+pub type SaverRow = (bool, u8, bool);
+
 /// (timestamp, cpu °C, gpu °C, gpu W, battery %, battery W, charging). Missing values are NaN.
 pub type SampleRow = (u64, f64, f64, f64, f64, f64, bool);
 
@@ -108,6 +111,16 @@ impl Client {
     /// Auto power mode: (enabled, charger plugged in, maximum currently applied).
     pub fn auto_status(&self) -> Result<AutoRow, String> {
         block_on(self.proxy.call("AutoStatus", &())).map_err(err_text)
+    }
+
+    /// Battery saver: (enabled, level in percent, applied right now).
+    pub fn saver_status(&self) -> Result<SaverRow, String> {
+        block_on(self.proxy.call("SaverStatus", &())).map_err(err_text)
+    }
+
+    /// Turn the battery saver on or off; `percent` 0 keeps the current level, else 5..50. Needs authorisation.
+    pub fn saver_set(&self, enabled: bool, percent: u8) -> Result<SaverRow, String> {
+        block_on(self.proxy.call("SaverSet", &(enabled, percent))).map_err(err_text)
     }
 
     /// Turn auto power mode on or off. Needs authorisation. Returns the new status.

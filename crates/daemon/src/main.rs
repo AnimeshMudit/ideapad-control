@@ -127,6 +127,9 @@ async fn run(cfg: Config) -> Result<(), Box<dyn std::error::Error>> {
     // Watch the charger. The first poll acts on the state found at startup (a snapshot left by a
     // crash or reboot is restored or re-applied); later polls act only on plug/unplug.
     spawn_charger_watch(worker.clone());
+    if !dev {
+        spawn_resume_watch(worker.clone());
+    }
 
     let auth = if dev { Auth::AllowAll } else { Auth::Polkit };
     let builder = if dev { zbus::connection::Builder::session() } else { zbus::connection::Builder::system() };
@@ -142,6 +145,45 @@ async fn run(cfg: Config) -> Result<(), Box<dyn std::error::Error>> {
         if dev { " (DEV MODE: fake hardware, no polkit)" } else { "" }
     );
     std::future::pending::<()>().await;
+    Ok(())
+}
+
+/// Re-apply the saved settings after the laptop wakes from sleep. Firmware can reset some of them
+/// (charge type, for one), and nothing else would notice. Listens for logind's `PrepareForSleep`
+/// signal on the system bus; a `false` payload means the machine has just woken up.
+fn spawn_resume_watch(worker: Arc<Worker>) {
+    std::thread::Builder::new()
+        .name("ideapad-controld-resume".into())
+        .spawn(move || {
+            if let Err(e) = zbus::block_on(watch_for_resume(worker)) {
+                eprintln!("ideapad-controld: resume watch stopped: {e}");
+            }
+        })
+        .expect("spawn resume watch thread");
+}
+
+async fn watch_for_resume(worker: Arc<Worker>) -> zbus::Result<()> {
+    use futures_lite::StreamExt;
+    let conn = zbus::Connection::system().await?;
+    let proxy = zbus::Proxy::new(&conn, "org.freedesktop.login1", "/org/freedesktop/login1", "org.freedesktop.login1.Manager").await?;
+    let mut signals = proxy.receive_signal("PrepareForSleep").await?;
+    while let Some(message) = signals.next().await {
+        let Ok(going_to_sleep) = message.body().deserialize::<bool>() else { continue };
+        if going_to_sleep {
+            continue;
+        }
+        // Give the hardware a moment to come back before writing to it.
+        std::thread::sleep(Duration::from_secs(2));
+        eprintln!("ideapad-controld: woke from sleep, re-applying saved settings");
+        let Some(results) = worker.call(|s| s.resume()) else { return Ok(()) };
+        for (id, r) in results {
+            match r {
+                Ok(a) if a.changed => eprintln!("ideapad-controld: resume: restored {id}: {} -> {}", a.previous, a.current),
+                Ok(_) => {}
+                Err(e) => eprintln!("ideapad-controld: resume: could not restore {id}: {e}"),
+            }
+        }
+    }
     Ok(())
 }
 

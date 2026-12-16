@@ -30,8 +30,9 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
-use theme::{AMBER, BLUE, FAINT, GREEN, MONO, MUTED, PEACH};
-use ideapad_control_client::{AutoRow, Bus, Client, ControlRow, HealthRow, SampleRow};
+use theme::{AMBER, BLUE, FAINT, GREEN, MONO, MUTED, PEACH, TEXT};
+use ideapad_control_client::{AutoRow, Bus, Client, ControlRow, HealthRow, SampleRow, SaverRow};
+use ideapad_control_core::sysinfo::{system_info, InfoRow};
 use ideapad_control_core::{collect, Reading, Sysfs, Value};
 
 type Report = Vec<(&'static str, Vec<Reading>)>;
@@ -43,6 +44,7 @@ fn main() -> iced::Result {
     let page = match value_of("--page").as_deref() {
         Some("metrics") => Page::Metrics,
         Some("sensors") => Page::Sensors,
+        Some("laptop") => Page::Laptop,
         _ => Page::Controls,
     };
     let window = value_of("--window").and_then(|v| v.parse::<u64>().ok()).filter(|s| WINDOWS.iter().any(|w| w.1 == *s)).unwrap_or(3600);
@@ -61,9 +63,11 @@ enum Page {
     Controls,
     Metrics,
     Sensors,
+    Laptop,
 }
 
-const PAGES: [(Page, &str); 3] = [(Page::Controls, "Controls"), (Page::Metrics, "Metrics"), (Page::Sensors, "Sensors")];
+const PAGES: [(Page, &str); 4] =
+    [(Page::Controls, "Controls"), (Page::Metrics, "Metrics"), (Page::Sensors, "Sensors"), (Page::Laptop, "This laptop")];
 
 /// A one-click bundle of settings: (name, description, steps).
 struct Preset {
@@ -105,6 +109,8 @@ fn order_steps(steps: &mut [(&'static str, &'static str)]) {
 const DEFAULT_PINS: [&str; 4] = ["BAT0 charge", "BAT0 power draw", "cpu0 frequency", "amd-pmf profile"];
 
 /// Chart time windows offered in the UI: (label, seconds).
+/// Battery saver levels offered in the window (the daemon accepts 5..50).
+const SAVER_LEVELS: [u8; 3] = [10, 20, 30];
 const WINDOWS: [(&str, u64); 4] = [("15 min", 900), ("1 hour", 3600), ("6 hours", 6 * 3600), ("24 hours", 24 * 3600)];
 /// History is refreshed every this many 2-second ticks.
 const HISTORY_EVERY_TICKS: u32 = 5;
@@ -124,6 +130,10 @@ enum Message {
     AutoLoaded(Result<AutoRow, String>),
     AutoToggle(bool),
     AutoDone(Result<AutoRow, String>),
+    SaverLoaded(Result<SaverRow, String>),
+    /// (enabled, level in percent; 0 keeps the current level)
+    SaverSet(bool, u8),
+    SaverDone(Result<SaverRow, String>),
     Preset(usize),
     Window(u64),
     Page(Page),
@@ -149,6 +159,10 @@ struct App {
     controls: Vec<ControlRow>,
     /// Auto power mode: (enabled, charger plugged in, maximum applied). `None` if the daemon lacks it.
     auto: Option<AutoRow>,
+    /// Battery saver: (enabled, level, applied). `None` if the daemon lacks it.
+    saver: Option<SaverRow>,
+    /// Static facts for the "This laptop" page, read once at startup.
+    info: Vec<InfoRow>,
     status: String,
     busy: bool,
     page: Page,
@@ -206,6 +220,8 @@ impl App {
             client: None,
             controls: Vec::new(),
             auto: None,
+            saver: None,
+            info: system_info(&Sysfs::system()),
             status: String::new(),
             busy: false,
             page,
@@ -255,6 +271,11 @@ impl App {
         Task::perform(blocking(move || c.auto_status()), Message::AutoLoaded)
     }
 
+    fn load_saver(client: &Arc<Client>) -> Task<Message> {
+        let c = client.clone();
+        Task::perform(blocking(move || c.saver_status()), Message::SaverLoaded)
+    }
+
     fn load_history(client: &Arc<Client>, window: u64) -> Task<Message> {
         let c = client.clone();
         Task::perform(blocking(move || Ok((c.history(window)?, c.health_history()?))), Message::HistoryLoaded)
@@ -302,7 +323,7 @@ impl App {
                 };
                 let net = match &self.client {
                     Some(c) => {
-                        let controls = Task::batch([Self::load_controls(c), Self::load_auto(c)]);
+                        let controls = Task::batch([Self::load_controls(c), Self::load_auto(c), Self::load_saver(c)]);
                         if self.ticks % HISTORY_EVERY_TICKS == 0 {
                             Task::batch([controls, Self::load_history(c, self.window)])
                         } else {
@@ -351,10 +372,11 @@ impl App {
             Message::Connected(c) => {
                 self.client = c;
                 match &self.client {
-                    Some(c) => Task::batch([Self::load_controls(c), Self::load_auto(c), Self::load_history(c, self.window)]),
+                    Some(c) => Task::batch([Self::load_controls(c), Self::load_auto(c), Self::load_saver(c), Self::load_history(c, self.window)]),
                     None => {
                         self.controls.clear();
                         self.auto = None;
+                        self.saver = None;
                         Task::none()
                     }
                 }
@@ -436,6 +458,44 @@ impl App {
                 match &self.client {
                     // Turning it on or off while plugged in changes real settings, so reload both.
                     Some(c) => Task::batch([Self::load_controls(c), Self::load_auto(c)]),
+                    None => Task::none(),
+                }
+            }
+            Message::SaverLoaded(Ok(row)) => {
+                if !self.busy {
+                    self.saver = Some(row);
+                }
+                Task::none()
+            }
+            Message::SaverLoaded(Err(_)) => {
+                self.saver = None;
+                Task::none()
+            }
+            Message::SaverSet(on, percent) => {
+                let Some(c) = self.client.clone() else { return Task::none() };
+                self.queue.clear();
+                self.preset_name = "";
+                self.busy = true;
+                self.status = "Waiting for authorization…".into();
+                if let Some(s) = self.saver.as_mut() {
+                    s.0 = on; // show the change at once; a refusal snaps back below
+                    if percent != 0 {
+                        s.1 = percent;
+                    }
+                }
+                Task::perform(blocking(move || c.saver_set(on, percent)), Message::SaverDone)
+            }
+            Message::SaverDone(result) => {
+                self.busy = false;
+                match result {
+                    Ok(row) => {
+                        self.status = if row.0 { format!("Battery saver on at {}%", row.1) } else { "Battery saver off".into() };
+                        self.saver = Some(row);
+                    }
+                    Err(e) => self.status = format!("Not changed: {e}"),
+                }
+                match &self.client {
+                    Some(c) => Task::batch([Self::load_controls(c), Self::load_saver(c)]),
                     None => Task::none(),
                 }
             }
@@ -575,6 +635,12 @@ impl App {
         if let Some((enabled, ..)) = self.auto {
             self.aim("sw", "auto-power", enabled, at);
         }
+        if let Some((enabled, percent, _)) = self.saver {
+            self.aim("sw", "battery-saver", enabled, at);
+            for level in SAVER_LEVELS {
+                self.aim("saver", &level.to_string(), percent == level, at);
+            }
+        }
         if self.status != self.status_seen {
             self.status_seen = self.status.clone();
             self.status_anim = Animation::new(0.0).quick().easing(Easing::EaseOutCubic).go(1.0, at);
@@ -647,6 +713,7 @@ impl App {
             Page::Controls => self.controls_page(),
             Page::Metrics => self.metrics_page(),
             Page::Sensors => self.sensors_page(),
+            Page::Laptop => self.laptop_page(),
         };
         let t = self.page_anim.interpolate_with(|v| v, self.now);
         let padding = Padding { top: 22.0 + (1.0 - t) * 10.0, right: 24.0, bottom: 22.0, left: 24.0 };
@@ -822,30 +889,63 @@ impl App {
     fn auto_panel(&self) -> Element<'_, Message> {
         let (enabled, plugged, active) = self.auto.unwrap_or((false, false, false));
         let can = self.client.is_some() && !self.busy && self.auto.is_some();
-        let switch = self.switch_widget("auto-power", enabled, can, Message::AutoToggle(!enabled));
         if self.auto.is_none() {
             return panel(head("Auto power mode", "Needs the daemon (reinstall it if this stays unavailable).", text("Not available").size(13).color(FAINT).into()));
         }
-        let state = if active {
+        let switch = self.switch_widget("auto-power", enabled, can, Message::AutoToggle(!enabled));
+        let mut state = if active {
             "Maximum applied"
         } else if enabled {
             "Waiting for charger"
         } else {
             "Off"
         };
-        panel(
-            column![
-                head("Auto power mode", "Plug in for maximum performance. Unplug and your settings come back as they were.", switch),
-                divider(),
+        let mut body = column![
+            head("Auto power mode", "Plug in for maximum performance. Unplug and your settings come back as they were.", switch),
+            divider(),
+        ]
+        .spacing(14);
+
+        if let Some((saver_on, level, saver_active)) = self.saver {
+            if saver_active {
+                state = "Battery saver applied";
+            }
+            let can_saver = self.client.is_some() && !self.busy;
+            let chips: Vec<Element<'_, Message>> = SAVER_LEVELS
+                .iter()
+                .map(|l| {
+                    let selected = level == *l;
+                    let b = button(text(format!("{l}%")).size(13))
+                        .padding([7, 14])
+                        .style(theme::segment_glow(self.glow("saver", &l.to_string(), selected)));
+                    if can_saver && !selected { b.on_press(Message::SaverSet(saver_on, *l)) } else { b }.into()
+                })
+                .collect();
+            body = body.push(
                 row![
-                    info_tile("Charger", if plugged { "plugged in".into() } else { "on battery".into() }),
-                    info_tile("State", state.into()),
+                    column![
+                        text("Battery saver").size(15),
+                        text("On battery, at this charge: Power saver with boost off. Plug in and it lifts.").size(12).color(MUTED),
+                    ]
+                    .spacing(3)
+                    .width(Length::Fill),
+                    container(row(chips).spacing(2)).padding(3).style(theme::inset),
+                    self.switch_widget("battery-saver", saver_on, can_saver, Message::SaverSet(!saver_on, 0)),
                 ]
-                .spacing(10),
-                text("On plug-in: Performance profile, CPU boost on, Fast charging. Conservation mode is never changed.").size(12).color(MUTED),
+                .spacing(14)
+                .align_y(Alignment::Center),
+            );
+        }
+
+        body = body.push(
+            row![
+                info_tile("Charger", if plugged { "plugged in".into() } else { "on battery".into() }),
+                info_tile("State", state.into()),
             ]
-            .spacing(14),
-        )
+            .spacing(10),
+        );
+        body = body.push(text("On plug-in: Performance profile, CPU boost on, Fast charging. Conservation mode is never changed.").size(12).color(MUTED));
+        panel(body)
     }
 
     fn snapshot_panel(&self) -> Element<'_, Message> {
@@ -929,6 +1029,41 @@ impl App {
             .style(theme::switch_track(p, enabled));
         let b = button(track).padding(0).style(theme::bare_button);
         if enabled { b.on_press(press) } else { b }.into()
+    }
+
+    // ------------------------------------------------------------ this laptop
+
+    fn laptop_page(&self) -> Element<'_, Message> {
+        let title = column![
+            text("This laptop").size(30),
+            text("What this machine is, and which controls it supports. Serial numbers are never shown.").size(13).color(MUTED),
+        ]
+        .spacing(4);
+
+        let group = |name: &'static str| -> Element<'_, Message> {
+            let mut rows = column![text(name).size(19)].spacing(12);
+            for r in self.info.iter().filter(|r| r.group == name) {
+                rows = rows.push(summary_row(r.label, r.value.clone(), TEXT));
+            }
+            panel(rows)
+        };
+
+        let mut controls = column![
+            text("Supported controls").size(19),
+            text("A control is offered only if this laptop's kernel exposes it.").size(12).color(MUTED),
+        ]
+        .spacing(12);
+        if self.controls.is_empty() {
+            controls = controls.push(text("Start the daemon to see this list.").size(13).color(FAINT));
+        }
+        for c in &self.controls {
+            let (word, color) = if c.4 { ("available", GREEN) } else { ("not exposed", FAINT) };
+            controls = controls.push(summary_row(&c.0, word.to_string(), color));
+        }
+
+        let left = column![group("Laptop"), group("System"), group("Battery")].spacing(16).width(Length::FillPortion(1));
+        let right = column![panel(controls), group("Drivers")].spacing(16).width(Length::FillPortion(1));
+        column![title, row![left, right].spacing(16)].spacing(18).into()
     }
 
     // ------------------------------------------------------------ metrics
@@ -1387,6 +1522,34 @@ mod tests {
         let _ = a.update(Message::AutoDone(Err("not authorized".into())));
         assert!(a.status.starts_with("Not changed"));
         assert!(!a.busy);
+    }
+
+    #[test]
+    fn battery_saver_status_is_shown_and_a_level_change_updates_at_once() {
+        let mut a = app();
+        let _ = a.update(Message::SaverLoaded(Ok((false, 20, false))));
+        assert_eq!(a.saver, Some((false, 20, false)));
+        assert!(!a.animating(std::time::Instant::now()), "first sight must not animate");
+        a.busy = true;
+        let _ = a.update(Message::SaverLoaded(Ok((false, 20, false))));
+        a.busy = false;
+        let _ = a.update(Message::SaverLoaded(Ok((true, 30, false))));
+        assert!(a.animating(std::time::Instant::now()), "the switch and the level highlight ease");
+        let _ = a.update(Message::SaverDone(Err("not authorized".into())));
+        assert!(a.status.starts_with("Not changed"));
+        let _ = a.update(Message::SaverLoaded(Err("unknown method".into())));
+        assert_eq!(a.saver, None, "an older daemon without the saver just hides it");
+    }
+
+    #[test]
+    fn the_laptop_page_is_reachable_and_has_a_tab() {
+        let mut a = app();
+        assert!(super::PAGES.iter().any(|(p, n)| *p == Page::Laptop && *n == "This laptop"));
+        let _ = a.update(Message::Page(Page::Laptop));
+        assert_eq!(a.page, Page::Laptop);
+        let _ = a.view(); // builds with and without controls
+        a.controls = vec![row("cpu-boost", &["on", "off"], "on")];
+        let _ = a.view();
     }
 
     #[test]

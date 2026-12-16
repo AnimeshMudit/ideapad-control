@@ -1355,6 +1355,7 @@ dependencies = [
 name = "ideapad-controld"
 version = "0.1.1"
 dependencies = [
+ "futures-lite",
  "ideapad-control-core",
  "zbus 6.6.0",
 ]

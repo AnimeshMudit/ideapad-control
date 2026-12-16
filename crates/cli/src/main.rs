@@ -11,6 +11,7 @@ USAGE:
     ideapad-control controls [--direct] [--bus session] [--root <dir>]
     ideapad-control set <control> <value> [--dry-run] [--direct] [--bus session] [--root <dir>]
     ideapad-control auto [on|off|status] [--bus session]
+    ideapad-control saver [on [percent]|off|status] [--bus session]
 
 OPTIONS:
     --json         machine-readable output (status)
@@ -24,6 +25,10 @@ OPTIONS:
 asks polkit for permission. If it isn't running they fall back to direct mode.
 Run `ideapad-control controls` to list controls and their allowed values.
 
+`saver` is the battery saver (needs the daemon): on battery, once the charge falls to the level
+(5..50 percent, default 20) it switches to Power saver with CPU boost off; plugging in puts your
+settings back. Off by default.
+
 `auto` is auto power mode (needs the daemon): while the charger is plugged in everything runs at
 maximum (performance profile, CPU boost, fast charging); unplugging puts back exactly what was
 set before. Conservation mode is never touched. Off by default; `auto on` / `auto off` change it.
@@ -32,7 +37,7 @@ set before. Conservation mode is never touched. Off by default; `auto on` / `aut
 fn main() -> ExitCode {
     let mut args = std::env::args().skip(1);
     let cmd = match args.next() {
-        Some(c) if matches!(c.as_str(), "status" | "controls" | "set" | "auto") => c,
+        Some(c) if matches!(c.as_str(), "status" | "controls" | "set" | "auto" | "saver") => c,
         Some(c) if c == "-h" || c == "--help" => {
             print!("{USAGE}");
             return ExitCode::SUCCESS;
@@ -97,6 +102,7 @@ fn main() -> ExitCode {
             ExitCode::SUCCESS
         }
         "auto" => auto_power(client.as_ref(), &positional),
+        "saver" => battery_saver(client.as_ref(), &positional),
         "controls" => match &client {
             Some(c) => controls_via_daemon(c),
             None => list_controls(&fs),
@@ -128,6 +134,37 @@ fn auto_power(client: Option<&Client>, args: &[String]) -> ExitCode {
             println!("auto power mode: {}", if enabled { "on" } else { "off" });
             println!("charger:         {}", if plugged { "plugged in" } else { "on battery" });
             println!("maximum applied: {}", if active { "yes (your previous settings are saved and come back on unplug)" } else { "no" });
+            ExitCode::SUCCESS
+        }
+        Err(e) => fail_msg(&e),
+    }
+}
+
+fn battery_saver(client: Option<&Client>, args: &[String]) -> ExitCode {
+    let Some(c) = client else {
+        return fail_msg("the battery saver needs the ideapad-controld daemon, which is not running");
+    };
+    let result = match args.first().map(String::as_str) {
+        None | Some("status") => c.saver_status(),
+        Some("off") => c.saver_set(false, 0),
+        Some("on") => match args.get(1).map(|s| s.trim_end_matches('%').parse::<u8>()) {
+            None => c.saver_set(true, 0),
+            Some(Ok(p)) => c.saver_set(true, p),
+            Some(Err(_)) => {
+                eprintln!("saver: the level must be a number of percent (5..50), got '{}'", args[1]);
+                return ExitCode::from(2);
+            }
+        },
+        Some(other) => {
+            eprintln!("saver: expected on, off or status, got '{other}'");
+            return ExitCode::from(2);
+        }
+    };
+    match result {
+        Ok((enabled, percent, active)) => {
+            println!("battery saver: {}", if enabled { "on" } else { "off" });
+            println!("level:         {percent}%");
+            println!("applied:       {}", if active { "yes (your previous settings are saved and come back on plug-in)" } else { "no" });
             ExitCode::SUCCESS
         }
         Err(e) => fail_msg(&e),

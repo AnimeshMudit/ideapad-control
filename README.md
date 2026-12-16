@@ -49,6 +49,18 @@ unplug, it puts back exactly what was saved. The temporary maximum is never writ
 the saved settings, so a reboot cannot mistake it for your preference, and the saved
 values survive a crash or reboot while plugged in. Conservation mode is never touched.
 
+**Battery saver** (also off by default) is the opposite rule: on battery, once the charge
+falls to a level you pick (10, 20 or 30%), it switches to Power saver with CPU boost off, and
+plugging in puts your settings back. It shares the saved snapshot with auto power mode, so
+the two can never fight: going from one to the other always puts your own settings back first.
+
+After **sleep**, the daemon re-applies your saved settings (firmware can reset some of them)
+and re-asserts whichever rule is active.
+
+A **This laptop** page shows the model, BIOS, kernel, processor, memory, battery details,
+which drivers are loaded and which controls this machine supports. Serial numbers are never
+read or shown.
+
 Also: one-click **presets**, a filterable **sensor browser**, and a background
 **history recorder** (temperatures, power, battery charge for 24 h) with
 **battery-wear tracking** over months. Controls the machine does not offer are
@@ -124,6 +136,7 @@ ideapad-control set profile balanced --dry-run
 ideapad-control set profile balanced      # asks for authorization via polkit
 ideapad-control auto on                   # maximum performance while plugged in (off to disable)
 ideapad-control auto status
+ideapad-control saver on 20              # battery saver at 20% (off to disable)
 ```
 
 or open **IdeaPad Control** from your application menu.

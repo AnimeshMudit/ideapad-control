@@ -49,7 +49,7 @@ type ControlRow = (String, String, Vec<String>, String, bool);
 
 fn to_fdo(e: SvcError) -> fdo::Error {
     match e {
-        SvcError::UnknownControl(_) => fdo::Error::InvalidArgs(e.to_string()),
+        SvcError::UnknownControl(_) | SvcError::BadArgument(_) => fdo::Error::InvalidArgs(e.to_string()),
         SvcError::Control(ControlError::Invalid { .. }) => fdo::Error::InvalidArgs(e.to_string()),
         SvcError::Control(ControlError::Unsupported(_)) => fdo::Error::NotSupported(e.to_string()),
         SvcError::Control(ControlError::Permission(_)) => fdo::Error::AccessDenied(e.to_string()),
@@ -163,6 +163,38 @@ impl Iface {
             .ok_or_else(worker_gone)?;
         log.iter().for_each(|l| eprintln!("ideapad-controld: auto: {l}"));
         Ok((s.enabled, s.plugged, s.active))
+    }
+
+    /// Battery saver: (enabled, level in percent, applied right now). Read-only.
+    async fn saver_status(&self) -> fdo::Result<(bool, u8, bool)> {
+        let s = self.worker.call(|s| s.auto_status()).ok_or_else(worker_gone)?;
+        Ok((s.saver_enabled, s.saver_percent, s.saver_active))
+    }
+
+    /// Turn the battery saver on or off. `percent` 0 keeps the current level, otherwise 5..50.
+    /// Needs polkit authorisation. Returns the new status.
+    async fn saver_set(
+        &self,
+        enabled: bool,
+        percent: u8,
+        #[zbus(header)] hdr: zbus::message::Header<'_>,
+        #[zbus(connection)] conn: &zbus::Connection,
+    ) -> fdo::Result<(bool, u8, bool)> {
+        self.authorize(&hdr, conn).await?;
+        let level = if percent == 0 { "keeping the current level".to_string() } else { format!("level {percent}%") };
+        eprintln!(
+            "ideapad-controld: battery saver {}, {level} (requested by {})",
+            if enabled { "on" } else { "off" },
+            hdr.sender().map(|s| s.as_str()).unwrap_or("?")
+        );
+        let level = (percent != 0).then_some(percent);
+        let (log, s) = self
+            .worker
+            .call(move |s| s.auto_set_saver(enabled, level).map(|log| (log, s.auto_status())))
+            .ok_or_else(worker_gone)?
+            .map_err(to_fdo)?;
+        log.iter().for_each(|l| eprintln!("ideapad-controld: auto: {l}"));
+        Ok((s.saver_enabled, s.saver_percent, s.saver_active))
     }
 }
 
