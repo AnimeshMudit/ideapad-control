@@ -75,8 +75,9 @@ const PRESETS: [Preset; 3] = [
     },
     Preset {
         name: "Docked at desk",
-        detail: "Balanced · Conservation on · Long life",
-        steps: &[("profile", "balanced"), ("conservation", "on"), ("charge-type", "long-life")],
+        detail: "Balanced · Boost on · Conservation on · Long life",
+        // Balanced can't be applied while CPU boost is off, so boost is part of this preset.
+        steps: &[("cpu-boost", "on"), ("profile", "balanced"), ("conservation", "on"), ("charge-type", "long-life")],
     },
     Preset {
         name: "Heavy build / Compute",
@@ -84,6 +85,16 @@ const PRESETS: [Preset; 3] = [
         steps: &[("profile", "performance"), ("cpu-boost", "on"), ("charge-type", "fast")],
     },
 ];
+
+/// Run order for a preset's steps. power-profiles-daemon can only leave power-saver while CPU boost
+/// is on, so turning boost ON goes first and turning it OFF goes last; everything else keeps its order.
+fn order_steps(steps: &mut [(&'static str, &'static str)]) {
+    steps.sort_by_key(|&(id, v)| match (id, v) {
+        ("cpu-boost", "on") => 0,
+        ("cpu-boost", _) => 2,
+        _ => 1,
+    });
+}
 
 /// Readings pinned on first launch (a pin is only shown if the machine has that reading).
 const DEFAULT_PINS: [&str; 4] = ["BAT0 charge", "BAT0 power draw", "cpu0 frequency", "amd-pmf profile"];
@@ -314,6 +325,7 @@ impl App {
                     .copied()
                     .filter(|(id, v)| self.available(id) && self.control(id).is_some_and(|c| c.3 != *v))
                     .collect();
+                order_steps(&mut steps);
                 if steps.is_empty() {
                     self.status = format!("{}: everything already set", p.name);
                     return Task::none();
@@ -1030,6 +1042,33 @@ mod tests {
                 let c = control(id);
                 assert!(c.allowed().contains(value), "{}: '{id}' does not allow '{value}'", p.name);
                 assert_eq!(c.parse(value).unwrap(), *value, "{}: '{id}' would rewrite '{value}'", p.name);
+            }
+        }
+    }
+
+    fn ids(steps: &[(&'static str, &'static str)]) -> Vec<String> {
+        steps.iter().map(|(i, v)| format!("{i}={v}")).collect()
+    }
+
+    #[test]
+    fn boost_on_runs_before_the_profile_change_and_boost_off_after_it() {
+        let mut up = [("profile", "performance"), ("charge-type", "fast"), ("cpu-boost", "on")];
+        super::order_steps(&mut up);
+        assert_eq!(ids(&up), ["cpu-boost=on", "profile=performance", "charge-type=fast"]);
+
+        let mut down = [("cpu-boost", "off"), ("kbd-backlight", "off"), ("profile", "power-saver")];
+        super::order_steps(&mut down);
+        assert_eq!(ids(&down), ["kbd-backlight=off", "profile=power-saver", "cpu-boost=off"]);
+    }
+
+    #[test]
+    fn every_preset_that_leaves_power_saver_turns_boost_on_first() {
+        for p in PRESETS.iter() {
+            let leaves_saver = p.steps.iter().any(|&(id, v)| id == "profile" && v != "power-saver");
+            if leaves_saver {
+                let mut s = p.steps.to_vec();
+                super::order_steps(&mut s);
+                assert_eq!(s[0], ("cpu-boost", "on"), "{} must enable boost before changing the profile", p.name);
             }
         }
     }
