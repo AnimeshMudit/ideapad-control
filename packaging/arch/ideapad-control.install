@@ -10,7 +10,7 @@ post_install() {
 
 post_upgrade() {
   echo ':: Restart the service to use the new version:'
-  echo '     sudo systemctl try-restart ideapad-controld.service'
+  echo '     sudo systemctl daemon-reload && sudo systemctl try-restart ideapad-controld.service'
 }
 
 pre_remove() {
