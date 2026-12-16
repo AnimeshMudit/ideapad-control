@@ -2,7 +2,7 @@
 //! behind it (axis ranges, gap detection, date formatting) so they can be tested.
 
 use iced::widget::canvas::{self, Frame, Geometry, Path, Stroke, Text};
-use iced::{mouse, Color, Pixels, Point, Rectangle, Renderer, Theme};
+use iced::{mouse, Color, Pixels, Point, Rectangle, Renderer, Size, Theme};
 
 // ------------------------------------------------------------ pure helpers
 
@@ -112,7 +112,9 @@ pub struct Series {
     pub points: Vec<(f64, f64)>,
 }
 
-pub struct Chart {
+pub struct Chart<'a> {
+    /// Holds the drawn geometry; clear it when the data changes (it also resets itself on resize).
+    pub cache: &'a canvas::Cache,
     pub series: Vec<Series>,
     pub x_from: f64,
     pub x_to: f64,
@@ -126,15 +128,27 @@ const TOP: f32 = 6.0;
 const RIGHT: f32 = 10.0;
 const MUTED: Color = crate::theme::MUTED;
 
-impl<Message> canvas::Program<Message> for Chart {
+impl<'a, Message> canvas::Program<Message> for Chart<'a> {
     type State = ();
 
     fn draw(&self, _state: &(), renderer: &Renderer, _theme: &Theme, bounds: Rectangle, _cursor: mouse::Cursor) -> Vec<Geometry> {
-        let mut frame = Frame::new(renderer, bounds.size());
-        let w = bounds.width - LEFT - RIGHT;
-        let h = bounds.height - TOP - BOTTOM;
+        // Painted once per data change or resize, then reused for every redraw (hover, clicks, ...).
+        vec![self.cache.draw(renderer, bounds.size(), |frame| self.paint(frame, bounds.size()))]
+    }
+}
+
+impl Chart<'_> {
+    fn paint(&self, frame: &mut Frame, size: Size) {
+        let started = crate::perf::start();
+        self.paint_inner(frame, size);
+        crate::perf::end(crate::perf::Kind::Paint, started);
+    }
+
+    fn paint_inner(&self, frame: &mut Frame, size: Size) {
+        let w = size.width - LEFT - RIGHT;
+        let h = size.height - TOP - BOTTOM;
         if w <= 10.0 || h <= 10.0 {
-            return vec![frame.into_geometry()];
+            return;
         }
 
         let has_data = self.series.iter().any(|s| s.points.iter().any(|p| p.1.is_finite()));
@@ -165,15 +179,15 @@ impl<Message> canvas::Program<Message> for Chart {
                 Stroke::default().with_color(Color { a: 0.10, ..Color::WHITE }).with_width(1.0),
             );
             let text = if span_y >= 10.0 { format!("{v:.0}") } else { format!("{v:.1}") };
-            label(&mut frame, text, LEFT - 6.0, y, iced::alignment::Horizontal::Right);
+            label(frame, text, LEFT - 6.0, y, iced::alignment::Horizontal::Right);
         }
         // x labels
-        label(&mut frame, self.x_left_label.clone(), LEFT, TOP + h + 11.0, iced::alignment::Horizontal::Left);
-        label(&mut frame, "now".into(), LEFT + w, TOP + h + 11.0, iced::alignment::Horizontal::Right);
+        label(frame, self.x_left_label.clone(), LEFT, TOP + h + 11.0, iced::alignment::Horizontal::Left);
+        label(frame, "now".into(), LEFT + w, TOP + h + 11.0, iced::alignment::Horizontal::Right);
 
         if !has_data {
-            label(&mut frame, "No data yet".into(), LEFT + w / 2.0, TOP + h / 2.0, iced::alignment::Horizontal::Center);
-            return vec![frame.into_geometry()];
+            label(frame, "No data yet".into(), LEFT + w / 2.0, TOP + h / 2.0, iced::alignment::Horizontal::Center);
+            return;
         }
 
         for s in &self.series {
@@ -194,8 +208,6 @@ impl<Message> canvas::Program<Message> for Chart {
                 frame.stroke(&path, Stroke::default().with_color(s.color).with_width(2.0));
             }
         }
-
-        vec![frame.into_geometry()]
     }
 }
 

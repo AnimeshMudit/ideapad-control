@@ -8,12 +8,14 @@
 //!   --session-bus            talk to a dev daemon on the session bus
 //!   --page <controls|metrics|sensors>   open on that page
 //!   --window <seconds>       open the history charts on this window (900, 3600, 21600 or 86400)
+//!   IDEAPAD_PERF=1 (environment)  print update/view/chart-paint timings every ~2 s
 //!   --screenshot <file>      after ~4 s scroll through the page and write this window's own pixels as
 //!                            raw RGBA frames <file>.0, <file>.1, ... then exit. Captured inside the app,
 //!                            so no other window can ever appear in it. The page stops refreshing while
 //!                            capturing so the frames line up exactly.
 
 mod chart;
+mod perf;
 mod summary;
 mod theme;
 
@@ -107,6 +109,8 @@ const HISTORY_EVERY_TICKS: u32 = 5;
 #[derive(Debug, Clone)]
 enum Message {
     Tick,
+    /// A background sensor read finished.
+    Collected(Report),
     Connected(Option<Arc<Client>>),
     ControlsLoaded(Result<Vec<ControlRow>, String>),
     Set(&'static str, &'static str),
@@ -152,6 +156,12 @@ struct App {
     shot_started: bool,
     shot_n: u32,
     shot_last: Option<u64>,
+    /// A background sensor read is in flight (so slow reads never pile up).
+    collecting: bool,
+    /// Right edge of the history charts: when the data was last loaded.
+    chart_to: f64,
+    /// Drawn chart geometry: temperature, power, charge, health.
+    caches: [canvas::Cache; 4],
 }
 
 fn unix_now() -> f64 {
@@ -192,8 +202,17 @@ impl App {
             shot_started: false,
             shot_n: 0,
             shot_last: None,
+            collecting: false,
+            chart_to: unix_now(),
+            caches: std::array::from_fn(|_| canvas::Cache::new()),
         };
         (app, Self::connect(bus))
+    }
+
+    /// New history data or a different time window: restamp the right edge and redraw the charts.
+    fn refresh_charts(&mut self) {
+        self.chart_to = unix_now();
+        self.caches.iter().for_each(canvas::Cache::clear);
     }
 
     fn connect(bus: Bus) -> Task<Message> {
@@ -215,16 +234,28 @@ impl App {
         let Some(c) = self.client.clone() else { return Task::none() };
         self.busy = true;
         self.status = "Waiting for authorization…".into();
+        // Show the change at once; the real state is re-read when the daemon answers, so a refused or
+        // cancelled change snaps back and says why.
+        if let Some(row) = self.controls.iter_mut().find(|c| c.0 == id) {
+            row.3 = value.to_string();
+        }
         Task::perform(blocking(move || c.set(id, value).map(|(p, cur, ch)| (id.to_string(), p, cur, ch))), Message::SetDone)
     }
 
     fn update(&mut self, message: Message) -> Task<Message> {
+        let started = perf::start();
+        let task = self.update_inner(message);
+        perf::end(perf::Kind::Update, started);
+        task
+    }
+
+    fn update_inner(&mut self, message: Message) -> Task<Message> {
         match message {
             Message::Tick => {
+                perf::report();
                 if self.shot_started {
                     return Task::none(); // frozen while the developer screenshot scrolls through the page
                 }
-                self.report = collect(&Sysfs::system());
                 self.ticks = self.ticks.wrapping_add(1);
                 self.copied = self.copied.saturating_sub(1);
                 // Developer screenshot: wait until the first charts have had time to load.
@@ -245,7 +276,19 @@ impl App {
                     }
                     None => Self::connect(self.bus),
                 };
-                Task::batch([net, shot])
+                // Sensor files can take tens of milliseconds to read; never do that on the UI thread.
+                let sensors = if self.collecting {
+                    Task::none()
+                } else {
+                    self.collecting = true;
+                    Task::perform(blocking(|| collect(&Sysfs::system())), Message::Collected)
+                };
+                Task::batch([net, shot, sensors])
+            }
+            Message::Collected(report) => {
+                self.collecting = false;
+                self.report = report;
+                Task::none()
             }
             Message::ShotWindow(Some(id)) => window::screenshot(id).map(Message::Shot),
             Message::ShotWindow(None) => Task::none(),
@@ -286,6 +329,7 @@ impl App {
             }
             Message::Window(secs) => {
                 self.window = secs;
+                self.refresh_charts();
                 match &self.client {
                     Some(c) => Self::load_history(c, secs),
                     None => Task::none(),
@@ -294,12 +338,17 @@ impl App {
             Message::HistoryLoaded(Ok((samples, health))) => {
                 self.samples = samples;
                 self.health = health;
+                self.refresh_charts();
                 Task::none()
             }
             // Keep showing the last good history; the next Tick reconnects if the daemon is gone.
             Message::HistoryLoaded(Err(_)) => Task::none(),
             Message::ControlsLoaded(Ok(rows)) => {
-                self.controls = rows;
+                // A refresh that raced a click would show the old value again; the answer to the click
+                // triggers its own reload.
+                if !self.busy {
+                    self.controls = rows;
+                }
                 Task::none()
             }
             Message::ControlsLoaded(Err(_)) => {
@@ -442,6 +491,13 @@ impl App {
     // --------------------------------------------------------------- view
 
     fn view(&self) -> Element<'_, Message> {
+        let started = perf::start();
+        let element = self.view_inner();
+        perf::end(perf::Kind::View, started);
+        element
+    }
+
+    fn view_inner(&self) -> Element<'_, Message> {
         let content: Element<'_, Message> = match self.page {
             Page::Controls => self.controls_page(),
             Page::Metrics => self.metrics_page(),
@@ -682,12 +738,12 @@ impl App {
     }
 
     /// A chart card: title and legend on top, plot below.
-    fn chart_card(&self, title: &'static str, series: Vec<Series>, y: YRange, unit: &'static str, height: f32) -> Element<'_, Message> {
-        let to = unix_now();
+    fn chart_card(&self, slot: usize, title: &'static str, series: Vec<Series>, y: YRange, unit: &'static str, height: f32) -> Element<'_, Message> {
+        let to = self.chart_to;
         let from = to - self.window as f64;
         let legend: Vec<Element<'_, Message>> =
             series.iter().map(|s| text(format!("{} ({unit})", s.name)).size(12).font(MONO).color(s.color).into()).collect();
-        let plot = canvas(Chart { series, x_from: from, x_to: to, x_left_label: chart::span_label(self.window), y })
+        let plot = canvas(Chart { cache: &self.caches[slot], series, x_from: from, x_to: to, x_left_label: chart::span_label(self.window), y })
             .width(Length::Fill)
             .height(Length::Fixed(height));
         panel(
@@ -748,6 +804,7 @@ impl App {
             panel(text("Waiting for the first samples (one is recorded every 10 seconds).").size(14))
         } else {
             let temp = self.chart_card(
+                0,
                 "Temperature",
                 vec![self.series("CPU", PEACH, |r| r.1), self.series("GPU", BLUE, |r| r.2)],
                 YRange::Auto { min_span: 20.0, floor_zero: false },
@@ -755,13 +812,14 @@ impl App {
                 210.0,
             );
             let power = self.chart_card(
+                1,
                 "Power draw",
                 vec![self.series("GPU", BLUE, |r| r.3), self.series("Battery flow", GREEN, |r| r.5)],
                 YRange::Auto { min_span: 10.0, floor_zero: true },
                 "W",
                 210.0,
             );
-            let charge = self.chart_card("Battery charge", vec![self.series("Charge", GREEN, |r| r.4)], YRange::Fixed(0.0, 100.0), "%", 170.0);
+            let charge = self.chart_card(2, "Battery charge", vec![self.series("Charge", GREEN, |r| r.4)], YRange::Fixed(0.0, 100.0), "%", 170.0);
             row![
                 column![temp, power].spacing(16).width(Length::FillPortion(5)),
                 column![charge, self.summary_panel()].spacing(16).width(Length::FillPortion(3)),
@@ -814,9 +872,10 @@ impl App {
             "One point per change, so months fit in a tiny file."
         };
         let plot = canvas(Chart {
+            cache: &self.caches[3],
             series: vec![Series { name: "Health", color: GREEN, points }],
             x_from: first_ts as f64,
-            x_to: unix_now(),
+            x_to: self.chart_to,
             x_left_label: chart::ymd(first_ts),
             y: YRange::Auto { min_span: 10.0, floor_zero: false },
         })
