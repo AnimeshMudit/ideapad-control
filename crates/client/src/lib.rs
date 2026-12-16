@@ -1,0 +1,104 @@
+//! D-Bus client for `ideapad-controld`. zbus 6 is async-only, so each call is driven
+//! to completion with `zbus::block_on`; the CLI itself stays synchronous.
+
+use zbus::{block_on, fdo::DBusProxy, Connection, Proxy};
+
+const NAME: &str = "org.ideapadcontrol.Daemon1";
+const PATH: &str = "/org/ideapadcontrol/Daemon1";
+
+#[derive(Clone, Copy)]
+pub enum Bus {
+    System,
+    Session,
+}
+
+/// (id, description, allowed values, current value, supported)
+pub type ControlRow = (String, String, Vec<String>, String, bool);
+
+/// (timestamp, cpu °C, gpu °C, gpu W, battery %, battery W, charging). Missing values are NaN.
+pub type SampleRow = (u64, f64, f64, f64, f64, f64, bool);
+
+/// (timestamp, full capacity Wh, design capacity Wh, cycle count or -1)
+pub type HealthRow = (u64, f64, f64, i64);
+
+#[derive(Debug)]
+pub struct Client {
+    proxy: Proxy<'static>,
+}
+
+/// Remote errors arrive as "org.freedesktop.DBus.Error.X: message"; show only the message.
+fn err_text(e: zbus::Error) -> String {
+    let text = match e {
+        zbus::Error::MethodError(_, Some(desc), _) => desc,
+        other => other.to_string(),
+    };
+    strip_dbus_prefix(&text).to_string()
+}
+
+fn strip_dbus_prefix(text: &str) -> &str {
+    match text.strip_prefix("org.freedesktop.DBus.Error.").and_then(|r| r.split_once(": ")) {
+        Some((_, msg)) => msg,
+        None => text,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::strip_dbus_prefix;
+
+    #[test]
+    fn strips_standard_dbus_error_prefix() {
+        assert_eq!(strip_dbus_prefix("org.freedesktop.DBus.Error.InvalidArgs: 'x' is bad"), "'x' is bad");
+        assert_eq!(strip_dbus_prefix("org.freedesktop.DBus.Error.AccessDenied: not authorized"), "not authorized");
+    }
+
+    #[test]
+    fn leaves_other_text_alone() {
+        assert_eq!(strip_dbus_prefix("connection refused"), "connection refused");
+        assert_eq!(strip_dbus_prefix("org.example.Other: keep me"), "org.example.Other: keep me");
+    }
+}
+
+impl Client {
+    /// `None` if the bus is unreachable or no daemon owns the name,
+    /// in which case the caller falls back to acting directly.
+    pub fn connect(bus: Bus) -> Option<Self> {
+        block_on(async {
+            let conn = match bus {
+                Bus::System => Connection::system().await,
+                Bus::Session => Connection::session().await,
+            }
+            .ok()?;
+            let owned = DBusProxy::new(&conn).await.ok()?.name_has_owner(NAME.try_into().ok()?).await.ok()?;
+            if !owned {
+                return None;
+            }
+            let proxy = Proxy::new(&conn, NAME, PATH, NAME).await.ok()?;
+            Some(Self { proxy })
+        })
+    }
+
+    pub fn list(&self) -> Result<Vec<ControlRow>, String> {
+        block_on(self.proxy.call("List", &())).map_err(err_text)
+    }
+
+    /// Sensor history for the last `window_secs` (the daemon clamps it to 1 min .. 24 h).
+    pub fn history(&self, window_secs: u64) -> Result<Vec<SampleRow>, String> {
+        block_on(self.proxy.call("History", &(window_secs,))).map_err(err_text)
+    }
+
+    /// Battery wear over time.
+    pub fn health_history(&self) -> Result<Vec<HealthRow>, String> {
+        block_on(self.proxy.call("HealthHistory", &())).map_err(err_text)
+    }
+
+    /// Dry run: (from, to, via).
+    pub fn plan(&self, id: &str, value: &str) -> Result<(String, String, String), String> {
+        block_on(self.proxy.call("Plan", &(id, value))).map_err(err_text)
+    }
+
+    /// (previous, current, changed)
+    pub fn set(&self, id: &str, value: &str) -> Result<(String, String, bool), String> {
+        block_on(self.proxy.call("Set", &(id, value))).map_err(err_text)
+    }
+}

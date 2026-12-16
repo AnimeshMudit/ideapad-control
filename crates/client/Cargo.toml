@@ -1,0 +1,11 @@
+[package]
+name = "ideapad-control-client"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+zbus = "6"
+
+[lints]
+workspace = true

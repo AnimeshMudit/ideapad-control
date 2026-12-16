@@ -1,0 +1,977 @@
+//! IdeaPad Control GUI.
+//!
+//! Sensors are read directly (no root needed). Every *change* goes through the
+//! `ideapad-controld` daemon, so polkit still asks for permission. Nothing is ever
+//! written on launch or on refresh, only when a control or preset is clicked.
+//!
+//! Developer flags (not needed for normal use):
+//!   --session-bus            talk to a dev daemon on the session bus
+//!   --page <controls|metrics|sensors>   open on that page
+//!   --screenshot <file>      after ~4 s write this window's own pixels (raw RGBA) to <file> and exit.
+//!                            Captured inside the app, so no other window can ever appear in it.
+
+mod chart;
+mod summary;
+mod theme;
+
+use chart::{Bolt, Chart, Series, YRange};
+use iced::widget::{button, canvas, column, container, responsive, row, scrollable, space, text, text_input, toggler};
+use iced::widget::text::Wrapping;
+use iced::{clipboard, time, window, Alignment, Color, Element, Length, Size, Subscription, Task};
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::time::Duration;
+use theme::{AMBER, BLUE, FAINT, GREEN, MONO, MUTED, PEACH};
+use ideapad_control_client::{Bus, Client, ControlRow, HealthRow, SampleRow};
+use ideapad_control_core::{collect, Reading, Sysfs, Value};
+
+type Report = Vec<(&'static str, Vec<Reading>)>;
+
+fn main() -> iced::Result {
+    let args: Vec<String> = std::env::args().collect();
+    let session = args.iter().any(|a| a == "--session-bus");
+    let value_of = |flag: &str| args.iter().position(|a| a == flag).and_then(|i| args.get(i + 1)).cloned();
+    let page = match value_of("--page").as_deref() {
+        Some("metrics") => Page::Metrics,
+        Some("sensors") => Page::Sensors,
+        _ => Page::Controls,
+    };
+    let shot = value_of("--screenshot").map(PathBuf::from);
+
+    iced::application(move || App::new(session, page, shot.clone()), App::update, App::view)
+        .title("IdeaPad Control")
+        .subscription(App::subscription)
+        .theme(|_: &App| theme::app())
+        .window(window::Settings { size: Size::new(1240.0, 820.0), min_size: Some(Size::new(1000.0, 640.0)), ..Default::default() })
+        .run()
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Page {
+    Controls,
+    Metrics,
+    Sensors,
+}
+
+const PAGES: [(Page, &str); 3] = [(Page::Controls, "Controls"), (Page::Metrics, "Metrics"), (Page::Sensors, "Sensors")];
+
+/// A one-click bundle of settings: (name, description, steps).
+struct Preset {
+    name: &'static str,
+    detail: &'static str,
+    steps: &'static [(&'static str, &'static str)],
+}
+
+const PRESETS: [Preset; 3] = [
+    Preset {
+        name: "Travel / Max runtime",
+        detail: "Power saver · Boost off · Backlight off",
+        steps: &[("profile", "power-saver"), ("cpu-boost", "off"), ("kbd-backlight", "off")],
+    },
+    Preset {
+        name: "Docked at desk",
+        detail: "Balanced · Conservation on · Long life",
+        steps: &[("profile", "balanced"), ("conservation", "on"), ("charge-type", "long-life")],
+    },
+    Preset {
+        name: "Heavy build / Compute",
+        detail: "Performance · Boost on · Fast charge",
+        steps: &[("profile", "performance"), ("cpu-boost", "on"), ("charge-type", "fast")],
+    },
+];
+
+/// Readings pinned on first launch (a pin is only shown if the machine has that reading).
+const DEFAULT_PINS: [&str; 4] = ["BAT0 charge", "BAT0 power draw", "cpu0 frequency", "amd-pmf profile"];
+
+/// Chart time windows offered in the UI: (label, seconds).
+const WINDOWS: [(&str, u64); 4] = [("15 min", 900), ("1 hour", 3600), ("6 hours", 6 * 3600), ("24 hours", 24 * 3600)];
+/// History is refreshed every this many 2-second ticks.
+const HISTORY_EVERY_TICKS: u32 = 5;
+
+#[derive(Debug, Clone)]
+enum Message {
+    Tick,
+    Connected(Option<Arc<Client>>),
+    ControlsLoaded(Result<Vec<ControlRow>, String>),
+    Set(&'static str, &'static str),
+    SetDone(Result<(String, String, String, bool), String>),
+    Preset(usize),
+    Window(u64),
+    Page(Page),
+    HistoryLoaded(Result<(Vec<SampleRow>, Vec<HealthRow>), String>),
+    Filter(String),
+    Group(Option<&'static str>),
+    Pin(String),
+    Copy,
+    Shot(window::Screenshot),
+    ShotWindow(Option<window::Id>),
+}
+
+struct App {
+    bus: Bus,
+    report: Report,
+    client: Option<Arc<Client>>,
+    controls: Vec<ControlRow>,
+    status: String,
+    busy: bool,
+    page: Page,
+    window: u64,
+    ticks: u32,
+    samples: Vec<SampleRow>,
+    health: Vec<HealthRow>,
+    /// Remaining steps of a running preset, and its name.
+    queue: Vec<(&'static str, &'static str)>,
+    preset_name: &'static str,
+    filter: String,
+    group: Option<&'static str>,
+    pins: Vec<String>,
+    copied: u8,
+    shot: Option<PathBuf>,
+}
+
+fn unix_now() -> f64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs_f64()).unwrap_or(0.0)
+}
+
+/// Run blocking work off the UI/async threads and await the result.
+async fn blocking<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> T {
+    let (tx, rx) = iced::futures::channel::oneshot::channel();
+    std::thread::spawn(move || {
+        let _ = tx.send(f());
+    });
+    rx.await.expect("worker thread died")
+}
+
+impl App {
+    fn new(session: bool, page: Page, shot: Option<PathBuf>) -> (Self, Task<Message>) {
+        let bus = if session { Bus::Session } else { Bus::System };
+        let app = App {
+            bus,
+            report: collect(&Sysfs::system()),
+            client: None,
+            controls: Vec::new(),
+            status: String::new(),
+            busy: false,
+            page,
+            window: 3600,
+            ticks: 0,
+            samples: Vec::new(),
+            health: Vec::new(),
+            queue: Vec::new(),
+            preset_name: "",
+            filter: String::new(),
+            group: None,
+            pins: DEFAULT_PINS.iter().map(|s| s.to_string()).collect(),
+            copied: 0,
+            shot,
+        };
+        (app, Self::connect(bus))
+    }
+
+    fn connect(bus: Bus) -> Task<Message> {
+        Task::perform(blocking(move || Client::connect(bus).map(Arc::new)), Message::Connected)
+    }
+
+    fn load_controls(client: &Arc<Client>) -> Task<Message> {
+        let c = client.clone();
+        Task::perform(blocking(move || c.list()), Message::ControlsLoaded)
+    }
+
+    fn load_history(client: &Arc<Client>, window: u64) -> Task<Message> {
+        let c = client.clone();
+        Task::perform(blocking(move || Ok((c.history(window)?, c.health_history()?))), Message::HistoryLoaded)
+    }
+
+    /// Send one change to the daemon.
+    fn run_set(&mut self, id: &'static str, value: &'static str) -> Task<Message> {
+        let Some(c) = self.client.clone() else { return Task::none() };
+        self.busy = true;
+        self.status = "Waiting for authorization…".into();
+        Task::perform(blocking(move || c.set(id, value).map(|(p, cur, ch)| (id.to_string(), p, cur, ch))), Message::SetDone)
+    }
+
+    fn update(&mut self, message: Message) -> Task<Message> {
+        match message {
+            Message::Tick => {
+                self.report = collect(&Sysfs::system());
+                self.ticks = self.ticks.wrapping_add(1);
+                self.copied = self.copied.saturating_sub(1);
+                // Developer screenshot: wait until the first charts have had time to load.
+                let shot = if self.shot.is_some() && self.ticks == 2 { window::latest().map(Message::ShotWindow) } else { Task::none() };
+                let net = match &self.client {
+                    Some(c) => {
+                        let controls = Self::load_controls(c);
+                        if self.ticks % HISTORY_EVERY_TICKS == 0 {
+                            Task::batch([controls, Self::load_history(c, self.window)])
+                        } else {
+                            controls
+                        }
+                    }
+                    None => Self::connect(self.bus),
+                };
+                Task::batch([net, shot])
+            }
+            Message::ShotWindow(Some(id)) => window::screenshot(id).map(Message::Shot),
+            Message::ShotWindow(None) => Task::none(),
+            Message::Shot(shot) => {
+                if let Some(path) = &self.shot {
+                    let mut out = format!("{} {}\n", shot.size.width, shot.size.height).into_bytes();
+                    out.extend_from_slice(&shot.rgba);
+                    if let Err(e) = std::fs::write(path, out) {
+                        eprintln!("could not write screenshot: {e}");
+                    }
+                }
+                iced::exit()
+            }
+            Message::Connected(c) => {
+                self.client = c;
+                match &self.client {
+                    Some(c) => Task::batch([Self::load_controls(c), Self::load_history(c, self.window)]),
+                    None => {
+                        self.controls.clear();
+                        Task::none()
+                    }
+                }
+            }
+            Message::Page(p) => {
+                self.page = p;
+                Task::none()
+            }
+            Message::Window(secs) => {
+                self.window = secs;
+                match &self.client {
+                    Some(c) => Self::load_history(c, secs),
+                    None => Task::none(),
+                }
+            }
+            Message::HistoryLoaded(Ok((samples, health))) => {
+                self.samples = samples;
+                self.health = health;
+                Task::none()
+            }
+            // Keep showing the last good history; the next Tick reconnects if the daemon is gone.
+            Message::HistoryLoaded(Err(_)) => Task::none(),
+            Message::ControlsLoaded(Ok(rows)) => {
+                self.controls = rows;
+                Task::none()
+            }
+            Message::ControlsLoaded(Err(_)) => {
+                // Daemon went away; drop the handle so Tick reconnects.
+                self.client = None;
+                self.controls.clear();
+                Task::none()
+            }
+            Message::Set(id, value) => {
+                self.queue.clear();
+                self.preset_name = "";
+                self.run_set(id, value)
+            }
+            Message::Preset(i) => {
+                let Some(p) = PRESETS.get(i) else { return Task::none() };
+                if self.busy || self.client.is_none() {
+                    return Task::none();
+                }
+                // Skip steps this machine can't do or that are already in place.
+                let mut steps: Vec<(&'static str, &'static str)> = p
+                    .steps
+                    .iter()
+                    .copied()
+                    .filter(|(id, v)| self.available(id) && self.control(id).is_some_and(|c| c.3 != *v))
+                    .collect();
+                if steps.is_empty() {
+                    self.status = format!("{}: everything already set", p.name);
+                    return Task::none();
+                }
+                let (id, v) = steps.remove(0);
+                self.queue = steps;
+                self.preset_name = p.name;
+                self.run_set(id, v)
+            }
+            Message::SetDone(result) => {
+                self.busy = false;
+                let ok = result.is_ok();
+                self.status = match result {
+                    Ok((id, prev, cur, true)) => format!("{id}: {prev} → {cur}"),
+                    Ok((id, _, cur, false)) => format!("{id}: already {cur}"),
+                    Err(e) => format!("Not changed: {e}"),
+                };
+                let reload = match &self.client {
+                    Some(c) => Self::load_controls(c),
+                    None => Task::none(),
+                };
+                if !ok {
+                    self.queue.clear(); // a failed step stops the preset; nothing further is applied
+                    self.preset_name = "";
+                    return reload;
+                }
+                if self.queue.is_empty() {
+                    if !self.preset_name.is_empty() {
+                        self.status = format!("{} applied", self.preset_name);
+                        self.preset_name = "";
+                    }
+                    return reload;
+                }
+                let (id, v) = self.queue.remove(0);
+                Task::batch([reload, self.run_set(id, v)])
+            }
+            Message::Filter(f) => {
+                self.filter = f;
+                Task::none()
+            }
+            Message::Group(g) => {
+                self.group = g;
+                Task::none()
+            }
+            Message::Pin(label) => {
+                match self.pins.iter().position(|p| *p == label) {
+                    Some(i) => {
+                        self.pins.remove(i);
+                    }
+                    None => self.pins.push(label),
+                }
+                Task::none()
+            }
+            Message::Copy => {
+                self.copied = 2;
+                clipboard::write(self.snapshot_text())
+            }
+        }
+    }
+
+    fn subscription(&self) -> Subscription<Message> {
+        time::every(Duration::from_secs(2)).map(|_| Message::Tick)
+    }
+
+    // ------------------------------------------------------------ helpers
+
+    fn reading(&self, label: &str) -> Option<&Value> {
+        self.report.iter().flat_map(|(_, rs)| rs).find(|r| r.label == label).map(|r| &r.value)
+    }
+
+    fn float(&self, label: &str) -> Option<f64> {
+        match self.reading(label)? {
+            Value::Float { v, .. } => Some(*v),
+            Value::Int(i) => Some(*i as f64),
+            _ => None,
+        }
+    }
+
+    fn text_of(&self, label: &str) -> String {
+        match self.reading(label) {
+            Some(Value::Text(s)) => s.clone(),
+            _ => "n/a".into(),
+        }
+    }
+
+    fn control(&self, id: &str) -> Option<&ControlRow> {
+        self.controls.iter().find(|c| c.0 == id)
+    }
+
+    fn available(&self, id: &str) -> bool {
+        self.control(id).is_some_and(|c| c.4)
+    }
+
+    /// Only act when the daemon is up, nothing else is in flight and the control exists here.
+    fn can_act(&self, id: &str) -> bool {
+        self.client.is_some() && !self.busy && self.available(id)
+    }
+
+    fn discharging(&self) -> bool {
+        self.text_of("BAT0 status") == "Discharging"
+    }
+
+    fn snapshot_text(&self) -> String {
+        let mut out = String::from("IdeaPad Control snapshot\n");
+        for (group, readings) in &self.report {
+            out.push_str(&format!("\n[{group}]\n"));
+            for r in readings {
+                out.push_str(&format!("{}: {}\n", r.label, fmt_value(&r.value)));
+            }
+        }
+        out
+    }
+
+    // --------------------------------------------------------------- view
+
+    fn view(&self) -> Element<'_, Message> {
+        let content: Element<'_, Message> = match self.page {
+            Page::Controls => self.controls_page(),
+            Page::Metrics => self.metrics_page(),
+            Page::Sensors => self.sensors_page(),
+        };
+        let body = scrollable(container(content).padding([22, 24])).width(Length::Fill).height(Length::Fill);
+        column![
+            container(responsive(move |size| self.top_bar(size.width))).height(Length::Fixed(60.0)),
+            container(space::vertical()).width(Length::Fill).height(1).style(theme::line), body].into()
+    }
+
+    /// `width` is the logical width available: extras are dropped when space is short so nothing overlaps.
+    fn top_bar(&self, width: f32) -> Element<'_, Message> {
+        let product = match self.reading("Product") {
+            Some(Value::Text(s)) => s.clone(),
+            _ => "This laptop".into(),
+        };
+        let mut left = row![canvas(Bolt).width(34).height(34), text("IdeaPad Control").size(21)].spacing(10).align_y(Alignment::Center);
+        if width >= 1050.0 {
+            left = left.push(container(text(product).size(12).font(MONO).color(MUTED).wrapping(Wrapping::None)).padding([4, 9]).style(theme::chip));
+        }
+
+        let tabs: Vec<Element<'_, Message>> = PAGES
+            .iter()
+            .map(|(page, name)| {
+                let selected = self.page == *page;
+                let b = button(text(*name).size(14)).padding([7, 16]).style(theme::nav(selected));
+                if selected { b } else { b.on_press(Message::Page(*page)) }.into()
+            })
+            .collect();
+        let nav = container(row(tabs).spacing(4)).padding(4).style(theme::inset);
+
+        let fmt = |v: Option<f64>, unit: &str| v.map_or("n/a".to_string(), |v| format!("{v:.0} {unit}"));
+        let quick = row![
+            text(fmt(self.float("k10temp Tctl"), "°C")).size(13).font(MONO).color(MUTED),
+            text("|").size(13).color(FAINT),
+            text(fmt(self.float("BAT0 charge"), "%")).size(13).font(MONO).color(MUTED),
+        ]
+        .spacing(8);
+        let daemon = if self.client.is_some() {
+            container(text("● Daemon connected").size(12).color(GREEN).wrapping(Wrapping::None)).padding([5, 12]).style(theme::pill_ok)
+        } else {
+            container(text("○ Daemon not running (read-only)").size(12).color(PEACH).wrapping(Wrapping::None)).padding([5, 12]).style(theme::pill_warn)
+        };
+        let right = if width >= 840.0 {
+            row![quick, daemon].spacing(16).align_y(Alignment::Center)
+        } else {
+            row![daemon].align_y(Alignment::Center)
+        };
+
+        container(
+            row![
+                container(left).width(Length::Fill),
+                nav,
+                container(right).width(Length::Fill).align_x(Alignment::End),
+            ]
+            .align_y(Alignment::Center),
+        )
+        .padding([12, 24])
+        .into()
+    }
+
+    // ----------------------------------------------------------- controls
+
+    fn controls_page(&self) -> Element<'_, Message> {
+        let active = match self.control("profile").map(|c| c.3.as_str()) {
+            Some("power-saver") => "Power saver",
+            Some("balanced") => "Balanced",
+            Some("performance") => "Performance",
+            _ => "unknown",
+        };
+        let title = row![
+            column![
+                text("Hardware controls").size(30),
+                text("Manage power limits, battery charging thresholds, CPU boost, and keyboard behavior.").size(13).color(MUTED),
+            ]
+            .spacing(4)
+            .width(Length::Fill),
+            container(row![text("Active profile: ").size(12).font(MONO).color(MUTED), text(active).size(12).font(MONO).color(AMBER)])
+                .padding([6, 11])
+                .style(theme::chip),
+        ]
+        .align_y(Alignment::Start);
+
+        let power = panel(
+            column![
+                head(
+                    "Power profile",
+                    "Applies to CPU and platform power limits via amd-pmf.",
+                    self.segmented("profile", &[("Power saver", "power-saver"), ("Balanced", "balanced"), ("Performance", "performance")]),
+                ),
+                divider(),
+                row![
+                    info_tile("Governor", self.text_of("Governor")),
+                    info_tile("Energy preference", self.text_of("Energy preference")),
+                    info_tile("Platform target", self.text_of("amd-pmf profile")),
+                ]
+                .spacing(10),
+            ]
+            .spacing(14),
+        );
+
+        let battery = panel(
+            column![
+                head(
+                    "Battery & charging",
+                    "Long life trades some runtime for a longer battery lifespan.",
+                    self.segmented("charge-type", &[("Fast", "fast"), ("Standard", "standard"), ("Long life", "long-life")]),
+                ),
+                divider(),
+                self.switch("conservation", "Conservation mode", "Stops charging at roughly 55–60% when plugged in continuously."),
+            ]
+            .spacing(14),
+        );
+
+        let cpu = panel(
+            column![
+                head("CPU & keyboard", "Fine-tune processor boost clocks, keyboard illumination, and function keys.", space::horizontal().into()),
+                divider(),
+                self.switch("cpu-boost", "CPU boost clocks", "Boost off runs cooler with longer battery life, at a lower peak frequency."),
+                divider(),
+                row![
+                    column![
+                        text("Keyboard backlight").size(15),
+                        text("Not remembered across reboots (the Fn key also controls it).").size(12).color(MUTED),
+                    ]
+                    .spacing(3)
+                    .width(Length::Fill),
+                    self.segmented("kbd-backlight", &[("Off", "off"), ("Low", "low"), ("High", "high")]),
+                ]
+                .align_y(Alignment::Center),
+                divider(),
+                self.switch("fn-lock", "Fn lock", "Use the F-keys as F1–F12 without holding Fn."),
+            ]
+            .spacing(14),
+        );
+
+        let left = column![power, battery, cpu].spacing(16).width(Length::FillPortion(5));
+        let right = column![self.presets_panel(), self.snapshot_panel()].spacing(16).width(Length::FillPortion(3));
+
+        let status = text(if self.status.is_empty() { " ".to_string() } else { self.status.clone() }).size(13).color(MUTED);
+        column![title, row![left, right].spacing(16), status].spacing(18).into()
+    }
+
+    fn presets_panel(&self) -> Element<'_, Message> {
+        let ready = self.client.is_some() && !self.busy;
+        let cards: Vec<Element<'_, Message>> = PRESETS
+            .iter()
+            .enumerate()
+            .map(|(i, p)| {
+                let b = button(column![text(p.name).size(15), text(p.detail).size(12).color(MUTED)].spacing(3).width(Length::Fill))
+                    .width(Length::Fill)
+                    .padding([12, 14])
+                    .style(theme::card_button);
+                if ready { b.on_press(Message::Preset(i)) } else { b }.into()
+            })
+            .collect();
+        panel(
+            column![
+                text("Quick presets").size(19),
+                text("Apply coordinated power, boost, and battery rules in one click. Settings this laptop lacks are skipped.").size(12).color(MUTED),
+                column(cards).spacing(10),
+            ]
+            .spacing(10),
+        )
+    }
+
+    fn snapshot_panel(&self) -> Element<'_, Message> {
+        let fmt = |v: Option<f64>, unit: &str, prec: usize| v.map_or("n/a".to_string(), |v| format!("{v:.prec$} {unit}"));
+        let draw = match (self.float("BAT0 power draw"), self.text_of("BAT0 status").as_str()) {
+            (Some(w), s) => format!("{w:.1} W {}", s.to_lowercase()),
+            (None, _) => "n/a".into(),
+        };
+        let tiles = column![
+            row![
+                stat_tile("CPU temp", fmt(self.float("k10temp Tctl"), "°C", 0), theme::TEXT),
+                stat_tile("GPU temp", fmt(self.float("amdgpu edge"), "°C", 0), theme::TEXT)
+            ]
+            .spacing(10),
+            row![
+                stat_tile("Battery", fmt(self.float("BAT0 charge"), "%", 0), GREEN),
+                stat_tile("Health", fmt(self.float("BAT0 health"), "%", 0), theme::TEXT)
+            ]
+            .spacing(10),
+        ]
+        .spacing(10);
+
+        panel(
+            column![
+                row![
+                    text("Live snapshot").size(19),
+                    space::horizontal(),
+                    button(text("View history").size(12).color(AMBER)).padding([3, 6]).style(theme::ghost).on_press(Message::Page(Page::Metrics)),
+                ]
+                .align_y(Alignment::Center),
+                tiles,
+                container(space::vertical()).width(Length::Fill).height(1).style(theme::line),
+                row![text("BAT0 draw").size(12).font(MONO).color(MUTED), space::horizontal(), text(draw).size(12).font(MONO)],
+            ]
+            .spacing(12),
+        )
+    }
+
+    /// A row of mutually exclusive options.
+    fn segmented(&self, id: &'static str, options: &[(&'static str, &'static str)]) -> Element<'_, Message> {
+        if !self.available(id) {
+            return text("Not available").size(13).color(FAINT).into();
+        }
+        let current = self.control(id).map(|c| c.3.as_str()).unwrap_or("");
+        let enabled = self.can_act(id);
+        let buttons: Vec<Element<'_, Message>> = options
+            .iter()
+            .map(|(label, value)| {
+                let selected = current == *value;
+                let b = button(text(*label).size(13)).padding([7, 14]).style(theme::segment(selected));
+                // Pressing the option that is already active would be a no-op.
+                if enabled && !selected { b.on_press(Message::Set(id, value)) } else { b }.into()
+            })
+            .collect();
+        container(row(buttons).spacing(2)).padding(3).style(theme::inset).into()
+    }
+
+    /// A titled on/off setting with a switch.
+    fn switch(&self, id: &'static str, name: &'static str, hint: &'static str) -> Element<'_, Message> {
+        let labels = column![text(name).size(15), text(hint).size(12).color(MUTED)].spacing(3).width(Length::Fill);
+        let Some(c) = self.control(id).filter(|c| c.4) else {
+            return row![labels, text("Not available").size(13).color(FAINT)].align_y(Alignment::Center).into();
+        };
+        let on = c.3 == "on";
+        let t = toggler(on).size(22).on_toggle_maybe(self.can_act(id).then_some(move |now: bool| Message::Set(id, if now { "on" } else { "off" })));
+        row![labels, t].spacing(16).align_y(Alignment::Center).into()
+    }
+
+    // ------------------------------------------------------------ metrics
+
+    fn series(&self, name: &'static str, color: Color, pick: fn(&SampleRow) -> f64) -> Series {
+        Series { name, color, points: self.samples.iter().map(|r| (r.0 as f64, pick(r))).collect() }
+    }
+
+    /// A chart card: title and legend on top, plot below.
+    fn chart_card(&self, title: &'static str, series: Vec<Series>, y: YRange, unit: &'static str, height: f32) -> Element<'_, Message> {
+        let to = unix_now();
+        let from = to - self.window as f64;
+        let legend: Vec<Element<'_, Message>> =
+            series.iter().map(|s| text(format!("{} ({unit})", s.name)).size(12).font(MONO).color(s.color).into()).collect();
+        let plot = canvas(Chart { series, x_from: from, x_to: to, x_left_label: chart::span_label(self.window), y })
+            .width(Length::Fill)
+            .height(Length::Fixed(height));
+        panel(
+            column![
+                row![text(title).size(17), space::horizontal(), row(legend).spacing(14)].align_y(Alignment::Center),
+                container(plot).padding([8, 6]).style(theme::inset),
+            ]
+            .spacing(12),
+        )
+    }
+
+    fn metrics_page(&self) -> Element<'_, Message> {
+        let fmt = |v: Option<f64>, unit: &str, prec: usize| v.map_or("n/a".to_string(), |v| format!("{v:.prec$} {unit}"));
+        let batt_sub = {
+            let s = self.text_of("BAT0 status");
+            match self.float("BAT0 power draw") {
+                Some(w) => format!("{s} · {w:.1} W"),
+                None => s,
+            }
+        };
+        let health_sub = format!(
+            "{:.1} / {:.1} Wh · {} cycles",
+            self.float("BAT0 full capacity").unwrap_or(f64::NAN),
+            self.float("BAT0 design capacity").unwrap_or(f64::NAN),
+            self.float("BAT0 cycles").map_or("?".to_string(), |c| format!("{c:.0}")),
+        );
+        let cards = row![
+            metric_card("CPU", fmt(self.float("k10temp Tctl"), "°C", 0), "Package temperature".into(), MUTED, PEACH),
+            metric_card("GPU", fmt(self.float("amdgpu edge"), "°C", 0), "Integrated AMD GPU".into(), MUTED, BLUE),
+            metric_card("GPU power", fmt(self.float("amdgpu package power"), "W", 1), "Package draw".into(), MUTED, BLUE),
+            metric_card("Battery", fmt(self.float("BAT0 charge"), "%", 0), batt_sub, GREEN, GREEN),
+            metric_card("Battery health", fmt(self.float("BAT0 health"), "%", 0), health_sub, MUTED, GREEN),
+        ]
+        .spacing(12);
+
+        let picker: Vec<Element<'_, Message>> = WINDOWS
+            .iter()
+            .map(|(label, secs)| {
+                let selected = self.window == *secs;
+                let b = button(text(*label).size(13)).padding([7, 14]).style(theme::segment(selected));
+                if selected { b } else { b.on_press(Message::Window(*secs)) }.into()
+            })
+            .collect();
+        let history_head = row![
+            column![
+                text("Daemon history").size(21),
+                text("Recorded in the background even while this window is closed. Gaps indicate sleep.").size(12).color(MUTED),
+            ]
+            .spacing(3)
+            .width(Length::Fill),
+            container(row(picker).spacing(2)).padding(3).style(theme::inset),
+        ]
+        .align_y(Alignment::Center);
+
+        let history: Element<'_, Message> = if self.client.is_none() {
+            panel(text("History is recorded by the daemon, which is not running.").size(14))
+        } else if self.samples.is_empty() {
+            panel(text("Waiting for the first samples (one is recorded every 10 seconds).").size(14))
+        } else {
+            let temp = self.chart_card(
+                "Temperature",
+                vec![self.series("CPU", PEACH, |r| r.1), self.series("GPU", BLUE, |r| r.2)],
+                YRange::Auto { min_span: 20.0, floor_zero: false },
+                "°C",
+                210.0,
+            );
+            let power = self.chart_card(
+                "Power draw",
+                vec![self.series("GPU", BLUE, |r| r.3), self.series("Battery flow", GREEN, |r| r.5)],
+                YRange::Auto { min_span: 10.0, floor_zero: true },
+                "W",
+                210.0,
+            );
+            let charge = self.chart_card("Battery charge", vec![self.series("Charge", GREEN, |r| r.4)], YRange::Fixed(0.0, 100.0), "%", 170.0);
+            row![
+                column![temp, power].spacing(16).width(Length::FillPortion(5)),
+                column![charge, self.summary_panel()].spacing(16).width(Length::FillPortion(3)),
+            ]
+            .spacing(16)
+            .into()
+        };
+
+        column![cards, container(space::vertical()).width(Length::Fill).height(1).style(theme::line), history_head, history, self.health_panel()]
+            .spacing(18)
+            .into()
+    }
+
+    fn summary_panel(&self) -> Element<'_, Message> {
+        let s = summary::summarize(&self.samples, self.float("BAT0 charge"), self.float("BAT0 full capacity"), self.discharging());
+        let remaining = match (s.remaining_h, self.discharging()) {
+            (Some(h), _) => summary::fmt_hours(h),
+            (None, false) => "on charger".into(),
+            (None, true) => "n/a".into(),
+        };
+        let deg = |v: Option<f64>| v.map_or("n/a".to_string(), |v| format!("{v:.0} °C"));
+        panel(
+            column![
+                text("Window summary").size(17),
+                summary_row("Peak CPU temp", deg(s.peak_cpu), PEACH),
+                summary_row("Peak GPU temp", deg(s.peak_gpu), BLUE),
+                summary_row("Avg battery draw", s.avg_draw_w.map_or("n/a".to_string(), |w| format!("{w:.1} W")), theme::TEXT),
+                summary_row("Est. remaining", remaining, GREEN),
+            ]
+            .spacing(9),
+        )
+    }
+
+    fn health_panel(&self) -> Element<'_, Message> {
+        let hint = "Full capacity compared with the capacity the battery was designed for.";
+        let Some(last) = self.health.last() else {
+            let msg = if self.client.is_none() { "Battery wear is tracked by the daemon, which is not running." } else { "No battery wear recorded yet." };
+            return panel(column![text("Battery health over time").size(17), text(hint).size(12).color(MUTED), text(msg).size(14)].spacing(8));
+        };
+        let pct = if last.2 > 0.0 { last.1 * 100.0 / last.2 } else { f64::NAN };
+        let cycles = if last.3 >= 0 { last.3.to_string() } else { "unknown".into() };
+        let summary =
+            text(format!("Now: {pct:.1}% of design capacity ({:.1} Wh of {:.1} Wh), {cycles} charge cycles.", last.1, last.2)).size(14);
+        let points: Vec<(f64, f64)> =
+            self.health.iter().map(|h| (h.0 as f64, if h.2 > 0.0 { h.1 * 100.0 / h.2 } else { f64::NAN })).collect();
+        let first_ts = self.health.first().map(|h| h.0).unwrap_or(0);
+        let note = if self.health.len() < 2 {
+            "Tracking started recently; the trend appears as the battery ages."
+        } else {
+            "One point per change, so months fit in a tiny file."
+        };
+        let plot = canvas(Chart {
+            series: vec![Series { name: "Health", color: GREEN, points }],
+            x_from: first_ts as f64,
+            x_to: unix_now(),
+            x_left_label: chart::ymd(first_ts),
+            y: YRange::Auto { min_span: 10.0, floor_zero: false },
+        })
+        .width(Length::Fill)
+        .height(Length::Fixed(170.0));
+        panel(
+            column![
+                text("Battery health over time").size(17),
+                text(hint).size(12).color(MUTED),
+                summary,
+                container(plot).padding([8, 6]).style(theme::inset),
+                text(note).size(12).color(FAINT),
+            ]
+            .spacing(10),
+        )
+    }
+
+    // ------------------------------------------------------------ sensors
+
+    fn matches_filter(&self, r: &Reading) -> bool {
+        let f = self.filter.trim().to_lowercase();
+        f.is_empty() || r.label.to_lowercase().contains(&f) || fmt_value(&r.value).to_lowercase().contains(&f)
+    }
+
+    fn sensors_page(&self) -> Element<'_, Message> {
+        let head = row![
+            column![
+                text("All sensor readings").size(30),
+                text("Refreshed every 2 seconds directly from sysfs and ACPI. Click a reading to pin or unpin it.").size(13).color(MUTED),
+            ]
+            .spacing(4)
+            .width(Length::Fill),
+            text_input("Filter sensors…", &self.filter).on_input(Message::Filter).padding([8, 12]).size(13).width(Length::Fixed(230.0)),
+            button(text(if self.copied > 0 { "Copied ✓" } else { "Copy snapshot" }).size(13))
+                .padding([8, 14])
+                .style(theme::card_button)
+                .on_press(Message::Copy),
+        ]
+        .spacing(10)
+        .align_y(Alignment::Center);
+
+        // pinned tiles
+        let pinned: Vec<Element<'_, Message>> = self
+            .pins
+            .iter()
+            .filter_map(|label| self.report.iter().flat_map(|(_, rs)| rs).find(|r| &r.label == label))
+            .map(|r| {
+                button(
+                    column![
+                        row![text(r.label.clone()).size(11).color(MUTED), space::horizontal(), text("◆").size(10).color(AMBER)],
+                        text(fmt_value(&r.value)).size(15).font(MONO).color(value_color(&r.value)),
+                    ]
+                    .spacing(5)
+                    .width(Length::Fill),
+                )
+                .width(Length::Fill)
+                .padding([10, 12])
+                .style(theme::card_button)
+                .on_press(Message::Pin(r.label.clone()))
+                .into()
+            })
+            .collect();
+        let pinned_row: Element<'_, Message> = if pinned.is_empty() {
+            text("Nothing pinned. Click any reading below to pin it here.").size(13).color(FAINT).into()
+        } else {
+            row(pinned).spacing(10).into()
+        };
+
+        // group chips
+        let mut chips: Vec<Element<'_, Message>> = vec![chip("All groups", self.group.is_none(), Message::Group(None))];
+        for (name, _) in &self.report {
+            chips.push(chip(name, self.group == Some(*name), Message::Group(Some(*name))));
+        }
+        let chips = row(chips).spacing(8).wrap();
+
+        // grouped cards, dealt alternately into two columns
+        let (mut left, mut right) = (column![].spacing(16), column![].spacing(16));
+        let mut shown = 0;
+        for (name, readings) in &self.report {
+            if self.group.is_some_and(|g| g != *name) {
+                continue;
+            }
+            let rows: Vec<&Reading> = readings.iter().filter(|r| self.matches_filter(r)).collect();
+            if rows.is_empty() {
+                continue;
+            }
+            let mut body = column![].spacing(1);
+            for r in &rows {
+                let pinned = self.pins.contains(&r.label);
+                body = body.push(
+                    button(
+                        row![
+                            text(if pinned { "◆ " } else { "" }).size(10).color(AMBER),
+                            text(r.label.clone()).size(13).color(MUTED).width(Length::Fill),
+                            text(fmt_value(&r.value)).size(13).font(MONO).color(value_color(&r.value)),
+                        ]
+                        .align_y(Alignment::Center),
+                    )
+                    .width(Length::Fill)
+                    .padding([7, 8])
+                    .style(theme::ghost)
+                    .on_press(Message::Pin(r.label.clone())),
+                );
+            }
+            let card = panel(
+                column![
+                    row![text(*name).size(18), space::horizontal(), text(format!("{} keys", rows.len())).size(12).font(MONO).color(FAINT)]
+                        .align_y(Alignment::Center),
+                    body,
+                ]
+                .spacing(8),
+            );
+            if shown % 2 == 0 { left = left.push(card) } else { right = right.push(card) }
+            shown += 1;
+        }
+        let grid: Element<'_, Message> = if shown == 0 {
+            panel(text("No readings match the filter.").size(14))
+        } else {
+            row![left.width(Length::Fill), right.width(Length::Fill)].spacing(16).into()
+        };
+
+        column![head, pinned_row, chips, grid].spacing(16).into()
+    }
+}
+
+// ------------------------------------------------------------ small pieces
+
+fn fmt_value(v: &Value) -> String {
+    match v {
+        Value::Text(s) => s.clone(),
+        Value::Int(i) => i.to_string(),
+        Value::Float { v, unit } => format!("{v:.1} {unit}"),
+        Value::Bool(b) => if *b { "on" } else { "off" }.to_string(),
+    }
+}
+
+/// Colour hints for values: on/active/charging in green, power draw in peach.
+fn value_color(v: &Value) -> Color {
+    match v {
+        Value::Bool(true) => GREEN,
+        Value::Text(s) if matches!(s.as_str(), "on" | "active" | "Charging" | "Discharging" | "Full") => GREEN,
+        Value::Text(s) if s.contains("low-power") => PEACH,
+        Value::Float { unit, .. } if *unit == "W" => PEACH,
+        _ => theme::TEXT,
+    }
+}
+
+fn panel<'a>(content: impl Into<Element<'a, Message>>) -> Element<'a, Message> {
+    container(content).padding(20).width(Length::Fill).style(theme::panel).into()
+}
+
+fn divider<'a>() -> Element<'a, Message> {
+    container(space::vertical()).width(Length::Fill).height(1).style(theme::line).into()
+}
+
+/// A panel heading: title and hint on the left, a control on the right.
+fn head<'a>(title: &'a str, hint: &'a str, right: Element<'a, Message>) -> Element<'a, Message> {
+    row![column![text(title).size(19), text(hint).size(12).color(MUTED)].spacing(4).width(Length::Fill), right]
+        .spacing(16)
+        .align_y(Alignment::Center)
+        .into()
+}
+
+fn info_tile<'a>(label: &'a str, value: String) -> Element<'a, Message> {
+    container(column![text(label).size(11).color(MUTED), text(value).size(14).font(MONO)].spacing(5))
+        .padding([10, 12])
+        .width(Length::Fill)
+        .style(theme::tile)
+        .into()
+}
+
+fn stat_tile<'a>(label: &'a str, value: String, color: Color) -> Element<'a, Message> {
+    container(column![text(label).size(11).color(MUTED), text(value).size(18).font(MONO).color(color)].spacing(6))
+        .padding([11, 12])
+        .width(Length::Fill)
+        .style(theme::tile)
+        .into()
+}
+
+fn metric_card<'a>(title: &'a str, value: String, sub: String, sub_color: Color, accent: Color) -> Element<'a, Message> {
+    container(
+        column![
+            row![text(title.to_uppercase()).size(11).color(MUTED), space::horizontal(), text("●").size(9).color(accent)].align_y(Alignment::Center),
+            text(value).size(30),
+            text(sub).size(12).color(sub_color),
+        ]
+        .spacing(8),
+    )
+    .padding(16)
+    .width(Length::Fill)
+    .style(theme::panel)
+    .into()
+}
+
+fn summary_row<'a>(label: &'a str, value: String, color: Color) -> Element<'a, Message> {
+    column![
+        container(space::vertical()).width(Length::Fill).height(1).style(theme::line),
+        row![text(label).size(13).font(MONO).color(MUTED), space::horizontal(), text(value).size(13).font(MONO).color(color)],
+    ]
+    .spacing(9)
+    .into()
+}
+
+fn chip<'a>(label: &'a str, selected: bool, msg: Message) -> Element<'a, Message> {
+    button(text(label).size(13)).padding([6, 14]).style(theme::chip_button(selected)).on_press(msg).into()
+}

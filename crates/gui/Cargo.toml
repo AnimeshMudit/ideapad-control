@@ -1,0 +1,17 @@
+[package]
+name = "ideapad-control-gui"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "ideapad-control-gui"
+path = "src/main.rs"
+
+[dependencies]
+ideapad-control-core = { path = "../core" }
+ideapad-control-client = { path = "../client" }
+iced = { version = "0.14", features = ["tokio", "canvas"] }
+
+[lints]
+workspace = true

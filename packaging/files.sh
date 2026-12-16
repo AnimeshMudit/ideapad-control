@@ -1,0 +1,18 @@
+# Shared by install.sh and uninstall.sh so the two can never disagree about
+# what gets installed. Sourced, not executed.
+#
+# Each entry:  source | destination | mode
+# `@BIN@` is replaced with the release build directory by install.sh.
+
+STATE_DIR=/var/lib/ideapad-control
+SERVICE=ideapad-controld.service
+
+FILES=(
+  "@BIN@/ideapad-control|/usr/local/bin/ideapad-control|0755"
+  "@BIN@/ideapad-controld|/usr/local/bin/ideapad-controld|0755"
+  "@BIN@/ideapad-control-gui|/usr/local/bin/ideapad-control-gui|0755"
+  "ideapad-control.desktop|/usr/share/applications/ideapad-control.desktop|0644"
+  "ideapad-controld.service|/etc/systemd/system/ideapad-controld.service|0644"
+  "org.ideapadcontrol.Daemon1.conf|/etc/dbus-1/system.d/org.ideapadcontrol.Daemon1.conf|0644"
+  "org.ideapadcontrol.policy|/usr/share/polkit-1/actions/org.ideapadcontrol.policy|0644"
+)

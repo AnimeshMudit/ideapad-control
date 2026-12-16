@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=IdeaPad Control
+GenericName=Laptop Control Center
+Comment=Monitor and control power, battery and GPU settings
+Exec=/usr/local/bin/ideapad-control-gui
+Icon=preferences-system-power
+Terminal=false
+Categories=Settings;HardwareSettings;
+Keywords=battery;power;profile;laptop;lenovo;gpu;
+StartupNotify=false

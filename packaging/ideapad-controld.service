@@ -1,0 +1,46 @@
+[Unit]
+Description=IdeaPad Control hardware-control daemon
+# Profile restore talks to power-profiles-daemon, so start after it.
+After=power-profiles-daemon.service dbus.service
+Wants=power-profiles-daemon.service
+
+[Service]
+Type=dbus
+BusName=org.ideapadcontrol.Daemon1
+ExecStart=/usr/local/bin/ideapad-controld
+Restart=on-failure
+RestartSec=2
+
+# State file lives in /var/lib/ideapad-control
+StateDirectory=ideapad-control
+StateDirectoryMode=0750
+
+# --- Sandboxing -----------------------------------------------------------
+# The daemon only needs: the D-Bus socket, the one ideapad sysfs file, and
+# its state directory. Everything else is closed off.
+UMask=0077
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+SystemCallArchitectures=native
+RestrictAddressFamilies=AF_UNIX
+CapabilityBoundingSet=
+# /sys is read-only under ProtectSystem=strict; open exactly the attributes we write.
+# Exactly the sysfs locations the controls write to; everything else stays read-only.
+# Leading "-" = ignore if missing, so the service still starts on other laptops.
+# (systemd follows these symlinks; the keyboard backlight and Fn lock live under VPC2004:00.)
+ReadWritePaths=-/sys/bus/platform/devices/VPC2004:00 -/sys/class/power_supply/BAT0 -/sys/class/power_supply/BAT1 -/sys/devices/system/cpu/cpufreq
+
+[Install]
+WantedBy=multi-user.target
