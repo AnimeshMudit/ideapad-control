@@ -22,7 +22,7 @@ optdepends=(
 )
 install="$pkgname.install"
 source=("$pkgname-$pkgver.tar.gz::$url/archive/v$pkgver.tar.gz")
-sha256sums=('fa9d09260ae3bdadadeec1dc33750a10735370c530f8e5feafbd6326c799d1d5')
+sha256sums=('92ccda39d914b56085be6400c121e45ce91b4abe4f1e82e5379f155617e44f3a')
 
 prepare() {
   cd "$pkgname-$pkgver"
