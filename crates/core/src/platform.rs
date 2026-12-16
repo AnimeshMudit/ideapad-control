@@ -134,3 +134,49 @@ mod tests {
         assert_eq!(boost_is_on(&t.fs()), None);
     }
 }
+
+#[cfg(test)]
+mod service_file {
+    /// The installed service runs with a read-only /sys apart from the paths in its unit file, so
+    /// a control that writes somewhere the unit does not list fails on a real machine while every
+    /// test (which uses a fake tree) passes. Keep the two in step.
+    const UNIT: &str = include_str!("../../../packaging/ideapad-controld.service");
+
+    fn writable() -> Vec<&'static str> {
+        UNIT.lines()
+            .filter_map(|l| l.strip_prefix("ReadWritePaths="))
+            .flat_map(|l| l.split_whitespace())
+            .map(|p| p.trim_start_matches('-'))
+            .collect()
+    }
+
+    #[test]
+    fn the_service_may_write_every_boost_switch() {
+        let w = writable();
+        for dir in ["/sys/devices/system/cpu/cpufreq", "/sys/devices/system/cpu/intel_pstate"] {
+            assert!(w.contains(&dir), "{dir} missing from ReadWritePaths");
+        }
+    }
+
+    #[test]
+    fn the_service_may_write_the_first_few_ideapad_devices_and_batteries() {
+        let w = writable();
+        for n in 0..4 {
+            let p = format!("/sys/bus/platform/devices/VPC2004:{n:02}");
+            assert!(w.contains(&p.as_str()), "{p} missing from ReadWritePaths");
+        }
+        for b in ["BAT0", "BAT1", "BAT2"] {
+            let p = format!("/sys/class/power_supply/{b}");
+            assert!(w.contains(&p.as_str()), "{p} missing from ReadWritePaths");
+        }
+    }
+
+    #[test]
+    fn every_path_is_optional_so_the_service_starts_on_any_laptop() {
+        for l in UNIT.lines().filter_map(|l| l.strip_prefix("ReadWritePaths=")) {
+            for p in l.split_whitespace() {
+                assert!(p.starts_with("-/sys/"), "{p} must start with -/sys/ (ignored when absent)");
+            }
+        }
+    }
+}

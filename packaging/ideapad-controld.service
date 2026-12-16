@@ -37,10 +37,13 @@ SystemCallArchitectures=native
 RestrictAddressFamilies=AF_UNIX
 CapabilityBoundingSet=
 # /sys is read-only under ProtectSystem=strict; open exactly the attributes we write.
-# Exactly the sysfs locations the controls write to; everything else stays read-only.
-# Leading "-" = ignore if missing, so the service still starts on other laptops.
-# (systemd follows these symlinks; the keyboard backlight and Fn lock live under VPC2004:00.)
-ReadWritePaths=-/sys/bus/platform/devices/VPC2004:00 -/sys/class/power_supply/BAT0 -/sys/class/power_supply/BAT1 -/sys/devices/system/cpu/cpufreq
+# Other IdeaPads number their platform device and battery differently and Intel machines use
+# intel_pstate for boost, so each possibility is listed (systemd has no wildcards here).
+# A leading "-" ignores paths that do not exist, so the service starts on any laptop.
+# (systemd follows these symlinks; the keyboard backlight and Fn lock live under VPC2004:NN.)
+ReadWritePaths=-/sys/bus/platform/devices/VPC2004:00 -/sys/bus/platform/devices/VPC2004:01 -/sys/bus/platform/devices/VPC2004:02 -/sys/bus/platform/devices/VPC2004:03
+ReadWritePaths=-/sys/class/power_supply/BAT0 -/sys/class/power_supply/BAT1 -/sys/class/power_supply/BAT2 -/sys/class/power_supply/BATT
+ReadWritePaths=-/sys/devices/system/cpu/cpufreq -/sys/devices/system/cpu/intel_pstate
 
 [Install]
 WantedBy=multi-user.target
