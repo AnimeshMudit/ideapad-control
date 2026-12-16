@@ -1011,3 +1011,37 @@ fn summary_row<'a>(label: &'a str, value: String, color: Color) -> Element<'a, M
 fn chip<'a>(label: &'a str, selected: bool, msg: Message) -> Element<'a, Message> {
     button(text(label).size(13)).padding([6, 14]).style(theme::chip_button(selected)).on_press(msg).into()
 }
+
+#[cfg(test)]
+mod tests {
+    use super::PRESETS;
+    use ideapad_control_core::control::{all_controls, Control};
+
+    fn control(id: &str) -> Box<dyn Control> {
+        all_controls().into_iter().find(|c| c.id() == id).unwrap_or_else(|| panic!("no control named '{id}'"))
+    }
+
+    /// Every preset step must name a real control and a value that control reports back as-is,
+    /// because the GUI skips a step by comparing the control's current value with the preset's text.
+    #[test]
+    fn preset_steps_use_each_controls_own_vocabulary() {
+        for p in PRESETS.iter() {
+            for (id, value) in p.steps {
+                let c = control(id);
+                assert!(c.allowed().contains(value), "{}: '{id}' does not allow '{value}'", p.name);
+                assert_eq!(c.parse(value).unwrap(), *value, "{}: '{id}' would rewrite '{value}'", p.name);
+            }
+        }
+    }
+
+    #[test]
+    fn presets_do_not_set_the_same_control_twice() {
+        for p in PRESETS.iter() {
+            let mut ids: Vec<_> = p.steps.iter().map(|s| s.0).collect();
+            ids.sort();
+            let n = ids.len();
+            ids.dedup();
+            assert_eq!(n, ids.len(), "{} sets a control twice", p.name);
+        }
+    }
+}
