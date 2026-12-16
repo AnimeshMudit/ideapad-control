@@ -81,6 +81,11 @@ pub trait Control {
     fn allowed(&self) -> &'static [&'static str];
     fn detect(&self, fs: &Sysfs) -> bool;
     fn current(&self, fs: &Sysfs) -> Result<String, Error>;
+    /// The value to trust when checking a write took effect. Defaults to `current`; a control whose
+    /// `current` is a fast shortcut overrides this with the authoritative (slower) source.
+    fn verify_current(&self, fs: &Sysfs) -> Result<String, Error> {
+        self.current(fs)
+    }
     /// Normalise user input (aliases, case) to a canonical value, or reject it.
     fn parse(&self, input: &str) -> Result<String, Error>;
     /// Where/how the write happens, for dry-run output.
@@ -109,10 +114,10 @@ pub trait Control {
             return Ok(Applied { previous, current: to, changed: false });
         }
         self.write(fs, &to)?;
-        let now = self.current(fs)?;
+        let now = self.verify_current(fs)?;
         if now != to {
             let restored = self.write(fs, &previous).is_ok()
-                && self.current(fs).map(|c| c == previous).unwrap_or(false);
+                && self.verify_current(fs).map(|c| c == previous).unwrap_or(false);
             return Err(Error::Verify { expected: to, actual: now, restored });
         }
         Ok(Applied { previous, current: now, changed: true })
@@ -228,10 +233,20 @@ impl Runner for FakeRunner {
 /// Arguments are only ever drawn from the fixed allowed list, never raw input.
 pub struct PowerProfile {
     runner: Box<dyn Runner>,
+    /// `powerprofilesctl` has answered once. Asking costs a process spawn (~60 ms), and listing the
+    /// controls happens every couple of seconds, so a positive answer is remembered.
+    seen: std::cell::Cell<bool>,
 }
 
+/// What the kernel reports for the platform profile (the value power-profiles-daemon drives).
+const PLATFORM_PROFILE: &str = "/sys/firmware/acpi/platform_profile";
+
 impl PowerProfile {
-    pub fn new(runner: Box<dyn Runner>) -> Self { Self { runner } }
+    pub fn new(runner: Box<dyn Runner>) -> Self { Self { runner, seen: std::cell::Cell::new(false) } }
+
+    fn ask_daemon(&self) -> Result<String, Error> {
+        self.runner.run("powerprofilesctl", &["get"]).map_err(Error::Backend)
+    }
 }
 
 impl Control for PowerProfile {
@@ -240,11 +255,28 @@ impl Control for PowerProfile {
     fn allowed(&self) -> &'static [&'static str] { &["power-saver", "balanced", "performance"] }
 
     fn detect(&self, _fs: &Sysfs) -> bool {
-        self.runner.run("powerprofilesctl", &["get"]).is_ok()
+        if self.seen.get() {
+            return true;
+        }
+        let ok = self.runner.run("powerprofilesctl", &["get"]).is_ok();
+        self.seen.set(ok);
+        ok
     }
 
-    fn current(&self, _fs: &Sysfs) -> Result<String, Error> {
-        self.runner.run("powerprofilesctl", &["get"]).map_err(Error::Backend)
+    /// Fast path: the kernel's platform profile, a file read instead of a process spawn. Anything it
+    /// reports that we don't map (e.g. "custom" while two providers disagree) falls back to the daemon.
+    fn current(&self, fs: &Sysfs) -> Result<String, Error> {
+        if let Some(raw) = fs.read(PLATFORM_PROFILE) {
+            if let Ok(canonical) = self.parse(raw.trim()) {
+                return Ok(canonical);
+            }
+        }
+        self.ask_daemon()
+    }
+
+    /// After a write, ask power-profiles-daemon itself: the kernel file is only a shortcut for reads.
+    fn verify_current(&self, _fs: &Sysfs) -> Result<String, Error> {
+        self.ask_daemon()
     }
 
     fn parse(&self, input: &str) -> Result<String, Error> {

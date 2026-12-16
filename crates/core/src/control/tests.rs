@@ -332,3 +332,65 @@ fn power_saver_failure_is_never_blamed_on_boost() {
     let msg = p.apply(&Sysfs::with_root(d.path()), "power-saver").unwrap_err().to_string();
     assert!(!msg.contains("turn CPU boost on first"), "{msg}");
 }
+
+// ------------------------------------------ profile reads without a process spawn
+
+fn kernel_profile(value: &str) -> Dir {
+    let d = Dir::new();
+    put(d.path(), "/sys/firmware/acpi/platform_profile", value);
+    d
+}
+
+fn gets(log: &Rc<RefCell<Vec<String>>>) -> usize {
+    log.borrow().iter().filter(|c| c.ends_with(" get")).count()
+}
+
+#[test]
+fn profile_is_read_from_the_kernel_without_spawning_powerprofilesctl() {
+    let d = kernel_profile("low-power\n");
+    let (p, (_, log)) = profile("performance", None, false, false); // the daemon would say something else
+    assert_eq!(p.current(&Sysfs::with_root(d.path())).unwrap(), "power-saver");
+    assert_eq!(gets(&log), 0, "the fast path must not spawn anything");
+}
+
+#[test]
+fn profile_falls_back_to_the_daemon_for_values_it_does_not_map() {
+    let d = kernel_profile("custom\n");
+    let (p, (_, log)) = profile("balanced", None, false, false);
+    assert_eq!(p.current(&Sysfs::with_root(d.path())).unwrap(), "balanced");
+    assert_eq!(gets(&log), 1);
+}
+
+#[test]
+fn profile_falls_back_to_the_daemon_without_a_kernel_file() {
+    let (p, (_, log)) = profile("performance", None, false, false);
+    assert_eq!(p.current(&Sysfs::with_root("/nonexistent")).unwrap(), "performance");
+    assert_eq!(gets(&log), 1);
+}
+
+#[test]
+fn profile_detection_is_remembered_after_it_succeeds() {
+    let (p, (_, log)) = profile("balanced", None, false, false);
+    let fs = Sysfs::with_root("/nonexistent");
+    assert!(p.detect(&fs) && p.detect(&fs) && p.detect(&fs));
+    assert_eq!(gets(&log), 1, "only the first probe may spawn");
+}
+
+#[test]
+fn profile_detection_failure_is_not_remembered() {
+    let (p, (_, log)) = profile("balanced", None, true, false); // daemon not running
+    let fs = Sysfs::with_root("/nonexistent");
+    assert!(!p.detect(&fs) && !p.detect(&fs));
+    assert_eq!(gets(&log), 2, "a missing daemon must be noticed again once it starts");
+}
+
+#[test]
+fn profile_write_is_verified_with_the_daemon_not_the_kernel_file() {
+    // The kernel file still shows the old value (stale), the daemon has the new one: the write must succeed.
+    let d = kernel_profile("balanced\n");
+    let (p, (state, log)) = profile("balanced", None, false, false);
+    let a = p.apply(&Sysfs::with_root(d.path()), "performance").unwrap();
+    assert_eq!((a.previous.as_str(), a.current.as_str(), a.changed), ("balanced", "performance", true));
+    assert_eq!(*state.borrow(), "performance");
+    assert_eq!(gets(&log), 2, "detect once + verify once; the previous value came from the kernel file");
+}
