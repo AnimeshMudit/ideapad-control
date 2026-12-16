@@ -87,6 +87,14 @@ There is no **camera switch**. The kernel exposes `camera_power` and accepts wri
 tested IdeaPad Slim 5 14AKP10 the webcam stays powered and enumerated, so it would be a
 privacy switch that does nothing.
 
+There is no **fan speed reading** and no **fan mode switch** (Super Silent, Dust Cleaning). The
+kernel's `lenovo_wmi_other` driver registers no fan sensor on this BIOS, and the kernel's `fan_mode`
+file is documented with four modes but has been reported to start the dust-cleaning routine for
+every non-zero value on a similar IdeaPad, with no way to read the fan back. The embedded
+controller's memory map in the BIOS names no fan-speed field, and reading the controller's bytes
+while the fans spun up and down showed nothing that follows fan speed. A guessed byte shown as
+"RPM" would be a made-up number, so nothing is shown.
+
 On the tested machine there is no safe interface for **fan control** or
 **CPU power limits (TDP)**: the firmware exposes neither through the kernel,
 and the alternatives need raw EC or `/dev/mem` access. This project will not do
