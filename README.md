@@ -106,6 +106,25 @@ and paste the output into an issue: it lists the model, drivers, which controls 
 which sensors exist, and never includes serial numbers or other identifiers. Add
 what worked and what did not.
 
+### Resource use
+
+A background service should say what it costs. Measured on the tested laptop (0.1.3, release
+build, an idle desktop, the window open on one page), read from `/proc` over two minutes:
+
+| Part | Memory (resident) | CPU | Notes |
+|---|---|---|---|
+| Daemon (`ideapad-controld`) | about 4.5 MB (peak 5 MB) | about 0.7% of one core | 5 threads; wakes every 2 s to watch the charger and every 10 s to record sensors. Always running. |
+| Window (`ideapad-control-gui`) | about 85 MB, of which about 16 MB is its own and the rest is shared libraries and graphics drivers | about 0.5% of one core while idle | Refreshes every 2 s. Only runs while the window is open; closing it frees all of that. |
+| Command line (`ideapad-control`) | about 12 MB | 15 to 30 ms per command | Exits when done. `report` takes about 150 ms. |
+
+On disk: the three programs are 3.9 MB, 4.4 MB and 26 MB. Sensor history keeps 24 hours at
+10 s intervals, about 0.7 MB (capped at roughly 8 MB), and the usage insights keep 35 days of
+hourly rows, well under 1 MB. Everything lives in `/var/lib/ideapad-control`.
+
+The daemon is not free: 0.7% of one core is roughly 0.8 s of CPU time every two minutes. If you want it lower, `--sample-interval`
+(default 10) makes the recorder wake less often, at the price of coarser graphs. Your numbers
+will differ with the laptop and the sensors it exposes.
+
 ### What it deliberately does not do
 There is no **camera switch**. The kernel exposes `camera_power` and accepts writes, but on the
 tested IdeaPad Slim 5 14AKP10 the webcam stays powered and enumerated, so it would be a
