@@ -31,7 +31,8 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 use theme::{AMBER, BLUE, FAINT, GREEN, MONO, MUTED, PEACH, TEXT};
-use ideapad_control_client::{AutoRow, Bus, Client, ControlRow, HealthRow, SampleRow, SaverRow, UsageTuple};
+use ideapad_control_client::{AutoRow, Bus, Client, ControlRow, HealthRow, PresetResult, PresetRow, SampleRow, SaverRow, UsageTuple};
+use ideapad_control_core::presets;
 use ideapad_control_core::history::battery_energy_wh;
 use ideapad_control_core::insights::{self, UsageRow};
 use ideapad_control_core::sysinfo::{system_info, InfoRow};
@@ -71,42 +72,6 @@ enum Page {
 const PAGES: [(Page, &str); 4] =
     [(Page::Controls, "Controls"), (Page::Metrics, "Metrics"), (Page::Sensors, "Sensors"), (Page::Laptop, "This laptop")];
 
-/// A one-click bundle of settings: (name, description, steps).
-struct Preset {
-    name: &'static str,
-    detail: &'static str,
-    steps: &'static [(&'static str, &'static str)],
-}
-
-const PRESETS: [Preset; 3] = [
-    Preset {
-        name: "Travel / Max runtime",
-        detail: "Power saver · Boost off · Backlight off",
-        steps: &[("profile", "power-saver"), ("cpu-boost", "off"), ("kbd-backlight", "off")],
-    },
-    Preset {
-        name: "Docked at desk",
-        detail: "Balanced · Boost on · Conservation on · Long life",
-        // Balanced can't be applied while CPU boost is off, so boost is part of this preset.
-        steps: &[("cpu-boost", "on"), ("profile", "balanced"), ("conservation", "on"), ("charge-type", "long-life")],
-    },
-    Preset {
-        name: "Heavy build / Compute",
-        detail: "Performance · Boost on · Fast charge",
-        steps: &[("profile", "performance"), ("cpu-boost", "on"), ("charge-type", "fast")],
-    },
-];
-
-/// Run order for a preset's steps. power-profiles-daemon can only leave power-saver while CPU boost
-/// is on, so turning boost ON goes first and turning it OFF goes last; everything else keeps its order.
-fn order_steps(steps: &mut [(&'static str, &'static str)]) {
-    steps.sort_by_key(|&(id, v)| match (id, v) {
-        ("cpu-boost", "on") => 0,
-        ("cpu-boost", _) => 2,
-        _ => 1,
-    });
-}
-
 /// Readings pinned on first launch (a pin is only shown if the machine has that reading).
 const DEFAULT_PINS: [&str; 4] = ["BAT0 charge", "BAT0 power draw", "cpu0 frequency", "amd-pmf profile"];
 
@@ -136,7 +101,16 @@ enum Message {
     /// (enabled, level in percent; 0 keeps the current level)
     SaverSet(bool, u8),
     SaverDone(Result<SaverRow, String>),
-    Preset(usize),
+    /// Apply the preset with this name.
+    Preset(String),
+    PresetDone(String, Result<PresetResult, String>),
+    PresetsLoaded(Result<Vec<PresetRow>, String>),
+    PresetName(String),
+    /// Save the current settings under the typed name.
+    PresetSave,
+    PresetSaved(Result<String, String>),
+    PresetDelete(String),
+    PresetDeleted(Result<String, String>),
     Window(u64),
     Page(Page),
     HistoryLoaded(Result<(Vec<SampleRow>, Vec<HealthRow>, Vec<UsageTuple>, f64), String>),
@@ -176,8 +150,10 @@ struct App {
     usage: Vec<UsageRow>,
     recent_watts: f64,
     /// Remaining steps of a running preset, and its name.
-    queue: Vec<(&'static str, &'static str)>,
-    preset_name: &'static str,
+    /// Built-in presets and yours, as the daemon reports them (the built-ins until it answers).
+    presets: Vec<PresetRow>,
+    /// The name typed for saving the current settings.
+    preset_input: String,
     filter: String,
     group: Option<&'static str>,
     pins: Vec<String>,
@@ -236,8 +212,8 @@ impl App {
             health: Vec::new(),
             usage: Vec::new(),
             recent_watts: f64::NAN,
-            queue: Vec::new(),
-            preset_name: "",
+            presets: presets::builtins().into_iter().map(|p| (p.name, true, p.steps)).collect(),
+            preset_input: String::new(),
             filter: String::new(),
             group: None,
             pins: DEFAULT_PINS.iter().map(|s| s.to_string()).collect(),
@@ -281,6 +257,11 @@ impl App {
     fn load_saver(client: &Arc<Client>) -> Task<Message> {
         let c = client.clone();
         Task::perform(blocking(move || c.saver_status()), Message::SaverLoaded)
+    }
+
+    fn load_presets(client: &Arc<Client>) -> Task<Message> {
+        let c = client.clone();
+        Task::perform(blocking(move || c.presets()), Message::PresetsLoaded)
     }
 
     fn load_history(client: &Arc<Client>, window: u64) -> Task<Message> {
@@ -339,7 +320,7 @@ impl App {
                     Some(c) => {
                         let controls = Task::batch([Self::load_controls(c), Self::load_auto(c), Self::load_saver(c)]);
                         if self.ticks % HISTORY_EVERY_TICKS == 0 {
-                            Task::batch([controls, Self::load_history(c, self.window)])
+                            Task::batch([controls, Self::load_history(c, self.window), Self::load_presets(c)])
                         } else {
                             controls
                         }
@@ -386,7 +367,7 @@ impl App {
             Message::Connected(c) => {
                 self.client = c;
                 match &self.client {
-                    Some(c) => Task::batch([Self::load_controls(c), Self::load_auto(c), Self::load_saver(c), Self::load_history(c, self.window)]),
+                    Some(c) => Task::batch([Self::load_controls(c), Self::load_auto(c), Self::load_saver(c), Self::load_history(c, self.window), Self::load_presets(c)]),
                     None => {
                         self.controls.clear();
                         self.auto = None;
@@ -453,8 +434,6 @@ impl App {
             }
             Message::AutoToggle(on) => {
                 let Some(c) = self.client.clone() else { return Task::none() };
-                self.queue.clear();
-                self.preset_name = "";
                 self.busy = true;
                 self.status = "Waiting for authorization…".into();
                 if let Some(a) = self.auto.as_mut() {
@@ -489,8 +468,6 @@ impl App {
             }
             Message::SaverSet(on, percent) => {
                 let Some(c) = self.client.clone() else { return Task::none() };
-                self.queue.clear();
-                self.preset_name = "";
                 self.busy = true;
                 self.status = "Waiting for authorization…".into();
                 if let Some(s) = self.saver.as_mut() {
@@ -516,58 +493,103 @@ impl App {
                 }
             }
             Message::Set(id, value) => {
-                self.queue.clear();
-                self.preset_name = "";
                 self.run_set(id, value)
             }
-            Message::Preset(i) => {
-                let Some(p) = PRESETS.get(i) else { return Task::none() };
-                if self.busy || self.client.is_none() {
+            Message::Preset(name) => {
+                let Some(c) = self.client.clone() else { return Task::none() };
+                if self.busy {
                     return Task::none();
                 }
-                // Skip steps this machine can't do or that are already in place.
-                let mut steps: Vec<(&'static str, &'static str)> = p
-                    .steps
-                    .iter()
-                    .copied()
-                    .filter(|(id, v)| self.available(id) && self.control(id).is_some_and(|c| c.3 != *v))
-                    .collect();
-                order_steps(&mut steps);
-                if steps.is_empty() {
-                    self.status = format!("{}: everything already set", p.name);
+                self.busy = true;
+                self.status = "Waiting for authorization…".into();
+                Task::perform(blocking(move || (name.clone(), c.preset_apply(&name))), |(n, r)| Message::PresetDone(n, r))
+            }
+            Message::PresetDone(name, result) => {
+                self.busy = false;
+                self.status = match result {
+                    Ok((changed, _, _)) if !changed.is_empty() => format!("{name} applied: {} changed", changed.len()),
+                    Ok(_) => format!("{name}: everything already set"),
+                    Err(e) => format!("Not changed: {e}"),
+                };
+                match &self.client {
+                    Some(c) => Self::load_controls(c),
+                    None => Task::none(),
+                }
+            }
+            Message::PresetsLoaded(Ok(list)) => {
+                self.presets = list;
+                Task::none()
+            }
+            // An older daemon without presets: keep what is shown.
+            Message::PresetsLoaded(Err(_)) => Task::none(),
+            Message::PresetName(n) => {
+                self.preset_input = n;
+                Task::none()
+            }
+            Message::PresetSave => {
+                let Some(c) = self.client.clone() else { return Task::none() };
+                if self.busy {
                     return Task::none();
                 }
-                let (id, v) = steps.remove(0);
-                self.queue = steps;
-                self.preset_name = p.name;
-                self.run_set(id, v)
+                let name = self.preset_input.trim().to_string();
+                if name.is_empty() {
+                    self.status = "Type a name for the preset first".into();
+                    return Task::none();
+                }
+                let rows: Vec<(String, String, bool)> = self.controls.iter().map(|r| (r.0.clone(), r.3.clone(), r.4)).collect();
+                let steps = presets::from_current(&rows);
+                self.busy = true;
+                self.status = "Waiting for authorization…".into();
+                Task::perform(blocking(move || c.preset_save(&name, &steps).map(|_| name)), Message::PresetSaved)
+            }
+            Message::PresetSaved(result) => {
+                self.busy = false;
+                match result {
+                    Ok(name) => {
+                        self.status = format!("Saved preset '{name}'");
+                        self.preset_input.clear();
+                        match &self.client {
+                            Some(c) => Self::load_presets(c),
+                            None => Task::none(),
+                        }
+                    }
+                    Err(e) => {
+                        self.status = format!("Not saved: {e}");
+                        Task::none()
+                    }
+                }
+            }
+            Message::PresetDelete(name) => {
+                let Some(c) = self.client.clone() else { return Task::none() };
+                if self.busy {
+                    return Task::none();
+                }
+                self.busy = true;
+                self.status = "Waiting for authorization…".into();
+                Task::perform(blocking(move || c.preset_delete(&name).map(|_| name)), Message::PresetDeleted)
+            }
+            Message::PresetDeleted(result) => {
+                self.busy = false;
+                self.status = match &result {
+                    Ok(name) => format!("Deleted preset '{name}'"),
+                    Err(e) => format!("Not deleted: {e}"),
+                };
+                match &self.client {
+                    Some(c) => Self::load_presets(c),
+                    None => Task::none(),
+                }
             }
             Message::SetDone(result) => {
                 self.busy = false;
-                let ok = result.is_ok();
                 self.status = match result {
                     Ok((id, prev, cur, true)) => format!("{id}: {prev} → {cur}"),
                     Ok((id, _, cur, false)) => format!("{id}: already {cur}"),
                     Err(e) => format!("Not changed: {e}"),
                 };
-                let reload = match &self.client {
+                match &self.client {
                     Some(c) => Self::load_controls(c),
                     None => Task::none(),
-                };
-                if !ok {
-                    self.queue.clear(); // a failed step stops the preset; nothing further is applied
-                    self.preset_name = "";
-                    return reload;
                 }
-                if self.queue.is_empty() {
-                    if !self.preset_name.is_empty() {
-                        self.status = format!("{} applied", self.preset_name);
-                        self.preset_name = "";
-                    }
-                    return reload;
-                }
-                let (id, v) = self.queue.remove(0);
-                Task::batch([reload, self.run_set(id, v)])
             }
             Message::Filter(f) => {
                 self.filter = f;
@@ -882,22 +904,38 @@ impl App {
 
     fn presets_panel(&self) -> Element<'_, Message> {
         let ready = self.client.is_some() && !self.busy;
-        let cards: Vec<Element<'_, Message>> = PRESETS
+        let cards: Vec<Element<'_, Message>> = self
+            .presets
             .iter()
-            .enumerate()
-            .map(|(i, p)| {
-                let b = button(column![text(p.name).size(15), text(p.detail).size(12).color(MUTED)].spacing(3).width(Length::Fill))
+            .map(|(name, builtin, steps)| {
+                let b = button(column![text(name.as_str()).size(15), text(presets::describe(steps)).size(12).color(MUTED)].spacing(3).width(Length::Fill))
                     .width(Length::Fill)
                     .padding([12, 14])
                     .style(theme::card_button);
-                if ready { b.on_press(Message::Preset(i)) } else { b }.into()
+                let apply: Element<'_, Message> = if ready { b.on_press(Message::Preset(name.clone())).into() } else { b.into() };
+                if *builtin {
+                    return apply;
+                }
+                let del = button(text("✕").size(13)).padding([8, 10]).style(theme::ghost);
+                let del = if ready { del.on_press(Message::PresetDelete(name.clone())) } else { del };
+                row![apply, del].spacing(6).align_y(Alignment::Center).into()
             })
             .collect();
+        let name_ok = !self.preset_input.trim().is_empty();
+        let save = button(text("Save current").size(13)).padding([8, 14]).style(theme::chip_button(false));
+        let save = if ready && name_ok { save.on_press(Message::PresetSave) } else { save };
+        let mut input = text_input("Preset name", &self.preset_input).padding([8, 12]).size(13).width(Length::Fill);
+        if ready {
+            input = input.on_input(Message::PresetName).on_submit(Message::PresetSave);
+        }
         panel(
             column![
                 text("Quick presets").size(19),
                 text("Apply coordinated power, boost, and battery rules in one click. Settings this laptop lacks are skipped.").size(12).color(MUTED),
                 column(cards).spacing(10),
+                divider(),
+                text("Save the current settings as your own preset. Using an existing name of yours replaces it; the built-in ones stay as they are.").size(12).color(MUTED),
+                row![input, save].spacing(8).align_y(Alignment::Center),
             ]
             .spacing(10),
         )
@@ -1529,26 +1567,6 @@ fn chip<'a>(label: &'a str, selected: bool, msg: Message) -> Element<'a, Message
 
 #[cfg(test)]
 mod tests {
-    use super::PRESETS;
-    use ideapad_control_core::control::{all_controls, Control};
-
-    fn control(id: &str) -> Box<dyn Control> {
-        all_controls().into_iter().find(|c| c.id() == id).unwrap_or_else(|| panic!("no control named '{id}'"))
-    }
-
-    /// Every preset step must name a real control and a value that control reports back as-is,
-    /// because the GUI skips a step by comparing the control's current value with the preset's text.
-    #[test]
-    fn preset_steps_use_each_controls_own_vocabulary() {
-        for p in PRESETS.iter() {
-            for (id, value) in p.steps {
-                let c = control(id);
-                assert!(c.allowed().contains(value), "{}: '{id}' does not allow '{value}'", p.name);
-                assert_eq!(c.parse(value).unwrap(), *value, "{}: '{id}' would rewrite '{value}'", p.name);
-            }
-        }
-    }
-
     use super::{App, Message, Page};
     use std::time::Duration;
 
@@ -1723,41 +1741,71 @@ mod tests {
         assert!(before < a.status_anim.interpolate_with(|v| v, a.now));
     }
 
-    fn ids(steps: &[(&'static str, &'static str)]) -> Vec<String> {
-        steps.iter().map(|(i, v)| format!("{i}={v}")).collect()
+    fn custom(name: &str) -> ideapad_control_client::PresetRow {
+        (name.into(), false, vec![("profile".into(), "performance".into()), ("cpu-boost".into(), "on".into())])
     }
 
     #[test]
-    fn boost_on_runs_before_the_profile_change_and_boost_off_after_it() {
-        let mut up = [("profile", "performance"), ("charge-type", "fast"), ("cpu-boost", "on")];
-        super::order_steps(&mut up);
-        assert_eq!(ids(&up), ["cpu-boost=on", "profile=performance", "charge-type=fast"]);
-
-        let mut down = [("cpu-boost", "off"), ("kbd-backlight", "off"), ("profile", "power-saver")];
-        super::order_steps(&mut down);
-        assert_eq!(ids(&down), ["kbd-backlight=off", "profile=power-saver", "cpu-boost=off"]);
+    fn the_builtin_presets_are_shown_before_the_daemon_answers_and_the_panel_builds_in_every_state() {
+        let mut a = app();
+        assert_eq!(a.presets.len(), 3);
+        assert!(a.presets.iter().all(|p| p.1), "only built-ins until the daemon reports yours");
+        let _ = a.view();
+        let mut list = a.presets.clone();
+        list.push(custom("Gaming"));
+        let _ = a.update(Message::PresetsLoaded(Ok(list)));
+        assert_eq!(a.presets.len(), 4);
+        let _ = a.view();
+        let _ = a.update(Message::PresetsLoaded(Err("unknown method".into())));
+        assert_eq!(a.presets.len(), 4, "an older daemon keeps what is shown");
     }
 
     #[test]
-    fn every_preset_that_leaves_power_saver_turns_boost_on_first() {
-        for p in PRESETS.iter() {
-            let leaves_saver = p.steps.iter().any(|&(id, v)| id == "profile" && v != "power-saver");
-            if leaves_saver {
-                let mut s = p.steps.to_vec();
-                super::order_steps(&mut s);
-                assert_eq!(s[0], ("cpu-boost", "on"), "{} must enable boost before changing the profile", p.name);
-            }
-        }
+    fn nothing_is_sent_without_a_daemon_or_while_another_change_is_running() {
+        let mut a = app(); // no daemon
+        let _ = a.update(Message::Preset("Docked at desk".into()));
+        let _ = a.update(Message::PresetSave);
+        let _ = a.update(Message::PresetDelete("Gaming".into()));
+        assert!(!a.busy, "no client, so nothing started");
     }
 
     #[test]
-    fn presets_do_not_set_the_same_control_twice() {
-        for p in PRESETS.iter() {
-            let mut ids: Vec<_> = p.steps.iter().map(|s| s.0).collect();
-            ids.sort();
-            let n = ids.len();
-            ids.dedup();
-            assert_eq!(n, ids.len(), "{} sets a control twice", p.name);
-        }
+    fn saving_needs_a_name() {
+        let mut a = app();
+        let _ = a.update(Message::PresetName("   ".into()));
+        let _ = a.update(Message::PresetSave);
+        assert!(!a.busy);
+        let _ = a.view(); // the Save button is disabled with an empty name
+    }
+
+    #[test]
+    fn finished_presets_report_what_happened_and_free_the_window() {
+        let mut a = app();
+        a.busy = true;
+        let _ = a.update(Message::PresetDone("Gaming".into(), Ok((vec![("profile".into(), "balanced".into(), "performance".into())], vec![], 1))));
+        assert!(!a.busy);
+        assert_eq!(a.status, "Gaming applied: 1 changed");
+        let _ = a.update(Message::PresetDone("Gaming".into(), Ok((vec![], vec!["cpu-boost (not available on this laptop)".into()], 2))));
+        assert_eq!(a.status, "Gaming: everything already set");
+        let _ = a.update(Message::PresetDone("Gaming".into(), Err("Gaming: profile: boom".into())));
+        assert_eq!(a.status, "Not changed: Gaming: profile: boom");
+    }
+
+    #[test]
+    fn saved_and_deleted_presets_update_the_status_and_the_name_box() {
+        let mut a = app();
+        a.preset_input = "Gaming".into();
+        a.busy = true;
+        let _ = a.update(Message::PresetSaved(Ok("Gaming".into())));
+        assert!(!a.busy && a.preset_input.is_empty());
+        assert_eq!(a.status, "Saved preset 'Gaming'");
+        a.preset_input = "Docked at desk".into();
+        let _ = a.update(Message::PresetSaved(Err("'Docked at desk' is a built-in preset and cannot be replaced; pick another name".into())));
+        assert!(a.status.starts_with("Not saved: "));
+        assert_eq!(a.preset_input, "Docked at desk", "the typed name is kept so it can be fixed");
+        let _ = a.update(Message::PresetDeleted(Ok("Gaming".into())));
+        assert_eq!(a.status, "Deleted preset 'Gaming'");
+        let _ = a.update(Message::PresetDeleted(Err("no preset named 'x'".into())));
+        assert!(a.status.starts_with("Not deleted: "));
     }
 }

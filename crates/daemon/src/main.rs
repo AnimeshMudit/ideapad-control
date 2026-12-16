@@ -1,6 +1,7 @@
 mod auto;
 mod dbus;
 mod history;
+mod presets;
 mod service;
 mod usage;
 mod worker;

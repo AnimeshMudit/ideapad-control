@@ -5,6 +5,8 @@ use std::io;
 use std::path::PathBuf;
 use ideapad_control_core::control::{Applied, Control, Error as ControlError, Plan};
 use ideapad_control_core::Sysfs;
+use crate::presets::Store as PresetStore;
+use ideapad_control_core::presets::{order_steps, Preset};
 use crate::auto::{plugged_in, valid_saver_percent, AutoPower, Input, Status as AutoStatus};
 
 /// Controls that are the same hardware switch seen two ways (see `refresh_linked`).
@@ -14,6 +16,8 @@ const LINKED: &[&str] = &["conservation", "charge-type"];
 pub enum SvcError {
     UnknownControl(String),
     BadArgument(String),
+    /// An operation that was understood but did not work out (not a problem with the arguments).
+    Failed(String),
     Control(ControlError),
 }
 
@@ -21,7 +25,7 @@ impl std::fmt::Display for SvcError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             SvcError::UnknownControl(id) => write!(f, "unknown control '{id}'"),
-            SvcError::BadArgument(m) => write!(f, "{m}"),
+            SvcError::BadArgument(m) | SvcError::Failed(m) => write!(f, "{m}"),
             SvcError::Control(e) => write!(f, "{e}"),
         }
     }
@@ -46,12 +50,72 @@ pub struct Service {
     controls: Vec<Box<dyn Control>>,
     state_path: Option<PathBuf>,
     auto: AutoPower,
+    presets: PresetStore,
+}
+
+/// What applying a preset did.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct PresetOutcome {
+    /// `(control, previous, current)` for every setting that changed.
+    pub changed: Vec<(String, String, String)>,
+    /// Settings this laptop cannot do, with the reason; they are left out, not an error.
+    pub skipped: Vec<String>,
+    /// How many settings were already as the preset wants them.
+    pub unchanged: u32,
 }
 
 impl Service {
     pub fn new(fs: Sysfs, controls: Vec<Box<dyn Control>>, state_path: Option<PathBuf>) -> Self {
         let auto = AutoPower::load(state_path.as_ref().map(|p| p.with_file_name("auto")));
-        Self { fs, controls, state_path, auto }
+        let presets = PresetStore::load(state_path.as_ref().map(|p| p.with_file_name("presets")));
+        Self { fs, controls, state_path, auto, presets }
+    }
+
+    pub fn presets(&self) -> Vec<Preset> {
+        self.presets.all()
+    }
+
+    pub fn preset_save(&mut self, name: &str, steps: &[(String, String)]) -> Result<Preset, SvcError> {
+        self.presets.save(name, steps).map_err(SvcError::BadArgument)
+    }
+
+    pub fn preset_delete(&mut self, name: &str) -> Result<(), SvcError> {
+        self.presets.delete(name).map_err(SvcError::BadArgument)
+    }
+
+    /// Apply every step of a preset that this laptop supports and that is not already in place,
+    /// in a safe order, each one verified and remembered like any other change. A step that fails
+    /// stops the preset: the ones before it stay applied and the error says which.
+    pub fn preset_apply(&mut self, name: &str) -> Result<PresetOutcome, SvcError> {
+        let preset = self.presets.find(name).ok_or_else(|| SvcError::BadArgument(format!("no preset named '{}'", name.trim())))?;
+        let mut out = PresetOutcome::default();
+        let mut todo: Vec<(String, String)> = Vec::new();
+        for (id, value) in &preset.steps {
+            let Ok(c) = self.find(id) else {
+                out.skipped.push(format!("{id} (not a setting in this version)"));
+                continue;
+            };
+            if !c.detect(&self.fs) {
+                out.skipped.push(format!("{id} (not available on this laptop)"));
+            } else if c.current(&self.fs).is_ok_and(|cur| cur == *value) {
+                out.unchanged += 1;
+            } else {
+                todo.push((id.clone(), value.clone()));
+            }
+        }
+        order_steps(&mut todo);
+        for (id, value) in todo {
+            match self.set(&id, &value) {
+                Ok(a) if a.changed => out.changed.push((id, a.previous, a.current)),
+                Ok(_) => out.unchanged += 1,
+                Err(e) => {
+                    let done: Vec<&str> = out.changed.iter().map(|c| c.0.as_str()).collect();
+                    let tail = if done.is_empty() { String::new() } else { format!("; already applied and kept: {}", done.join(", ")) };
+                    return Err(SvcError::Failed(format!("{}: {id}: {e}{tail}", preset.name)));
+                }
+            }
+        }
+        Ok(out)
     }
 
     fn find(&self, id: &str) -> Result<&dyn Control, SvcError> {
@@ -258,6 +322,115 @@ mod tests {
             vec![Box::new(ConservationMode), Box::new(PowerProfile::new(Box::new(FakeRunner::new("balanced"))))],
             Some(t.state()),
         )
+    }
+
+    const BOOST: &str = "sys/devices/system/cpu/cpufreq/boost";
+
+    /// Conservation, profile and the extra controls; cpu-boost exists only if the test creates its file.
+    fn svc_all(t: &Tmp) -> Service {
+        let mut controls: Vec<Box<dyn Control>> = vec![Box::new(ConservationMode), Box::new(PowerProfile::new(Box::new(FakeRunner::new("balanced"))))];
+        controls.extend(ideapad_control_core::control::extra_controls());
+        Service::new(Sysfs::with_root(t.root()), controls, Some(t.state()))
+    }
+
+    fn add_boost(t: &Tmp, v: &str) {
+        fs::create_dir_all(t.root().join("sys/devices/system/cpu/cpufreq")).unwrap();
+        fs::write(t.root().join(BOOST), format!("{v}\n")).unwrap();
+    }
+
+    fn boost(t: &Tmp) -> String {
+        fs::read_to_string(t.root().join(BOOST)).unwrap().trim().to_string()
+    }
+
+    fn steps(v: &[(&str, &str)]) -> Vec<(String, String)> {
+        v.iter().map(|(a, b)| (a.to_string(), b.to_string())).collect()
+    }
+
+    #[test]
+    fn applying_a_preset_changes_what_differs_and_remembers_it() {
+        let t = Tmp::new("preset-apply");
+        add_boost(&t, "0");
+        let mut s = svc_all(&t);
+        s.preset_save("Mine", &steps(&[("profile", "performance"), ("cpu-boost", "on"), ("conservation", "off")])).unwrap();
+        let o = s.preset_apply("mine").unwrap();
+        assert_eq!(o.changed, [("cpu-boost".to_string(), "off".to_string(), "on".to_string()), ("profile".to_string(), "balanced".to_string(), "performance".to_string())], "boost goes first");
+        assert_eq!((o.unchanged, o.skipped.len()), (1, 0), "conservation was already off");
+        assert_eq!(boost(&t), "1");
+        let saved = fs::read_to_string(t.state()).unwrap();
+        assert!(saved.contains("profile=performance") && saved.contains("cpu-boost=on"), "{saved}");
+        let again = s.preset_apply("Mine").unwrap();
+        assert!(again.changed.is_empty() && again.unchanged == 3, "applying twice changes nothing");
+    }
+
+    #[test]
+    fn leaving_power_saver_needs_boost_on_first_even_if_the_preset_lists_it_last() {
+        let t = Tmp::new("preset-order");
+        add_boost(&t, "0");
+        let mut s = svc_all(&t);
+        s.preset_save("Back", &steps(&[("profile", "balanced"), ("cpu-boost", "on")])).unwrap();
+        let o = s.preset_apply("Back").unwrap();
+        assert_eq!(o.changed.iter().map(|c| c.0.as_str()).collect::<Vec<_>>(), ["cpu-boost"], "profile was already balanced");
+    }
+
+    #[test]
+    fn settings_this_laptop_lacks_are_skipped_not_fatal() {
+        let t = Tmp::new("preset-skip");
+        let mut s = svc_all(&t); // no cpu-boost file, no keyboard backlight
+        s.preset_save("Travel", &steps(&[("profile", "power-saver"), ("cpu-boost", "off"), ("kbd-backlight", "off")])).unwrap();
+        let o = s.preset_apply("Travel").unwrap();
+        assert_eq!(o.changed.len(), 1);
+        assert_eq!(o.changed[0].0, "profile");
+        assert_eq!(o.skipped.len(), 2, "{:?}", o.skipped);
+        assert!(o.skipped[0].starts_with("cpu-boost") && o.skipped[0].contains("not available"));
+    }
+
+    #[test]
+    fn a_failing_step_stops_the_preset_and_names_what_stays_applied() {
+        let t = Tmp::new("preset-fail");
+        add_boost(&t, "0");
+        let mut s = svc_all(&t);
+        s.preset_save("Two", &steps(&[("cpu-boost", "on"), ("conservation", "on")])).unwrap();
+        // Make the conservation write fail: replace its file with a directory.
+        fs::remove_file(t.root().join(COND)).unwrap();
+        fs::create_dir_all(t.root().join(COND)).unwrap();
+        let e = s.preset_apply("Two").unwrap_err();
+        let msg = e.to_string();
+        assert!(matches!(e, SvcError::Failed(_)), "{msg}");
+        assert!(msg.starts_with("Two: conservation: "), "names the preset and the step that failed: {msg}");
+        assert!(msg.ends_with("already applied and kept: cpu-boost"), "says what stays applied: {msg}");
+        assert_eq!(boost(&t), "1", "the step before the failure really did stay applied");
+    }
+
+    #[test]
+    fn unknown_presets_and_builtin_names_are_refused() {
+        let t = Tmp::new("preset-names");
+        let mut s = svc(&t);
+        assert!(matches!(s.preset_apply("nope"), Err(SvcError::BadArgument(_))));
+        assert!(matches!(s.preset_save("Docked at desk", &steps(&[("profile", "balanced")])), Err(SvcError::BadArgument(_))));
+        assert!(matches!(s.preset_delete("Travel / Max runtime"), Err(SvcError::BadArgument(_))));
+        assert_eq!(s.presets().len(), 3);
+    }
+
+    #[test]
+    fn a_builtin_preset_applies_through_the_same_path() {
+        let t = Tmp::new("preset-builtin");
+        add_boost(&t, "1");
+        let mut s = svc_all(&t);
+        let o = s.preset_apply("Travel / Max runtime").unwrap();
+        assert_eq!(boost(&t), "0");
+        assert_eq!(o.changed.last().map(|c| c.0.as_str()), Some("cpu-boost"), "boost off goes last");
+        assert!(o.skipped.iter().any(|m| m.starts_with("kbd-backlight")));
+    }
+
+    #[test]
+    fn presets_never_touch_conservation_unless_they_say_so() {
+        let t = Tmp::new("preset-conservation");
+        add_boost(&t, "0");
+        let mut s = svc_all(&t);
+        for name in ["Travel / Max runtime", "Heavy build / Compute"] {
+            s.preset_apply(name).unwrap();
+        }
+        assert_eq!(t.cond(), "0", "only the Docked preset turns conservation on");
     }
 
     #[test]

@@ -42,6 +42,11 @@ type HealthRow = (u64, f64, f64, i64);
 /// (hour start, profile, on battery, seconds, watt-hours): hourly usage totals.
 type UsageRow = (u64, String, bool, f64, f64);
 
+/// (name, built in, steps as (control, value)): one preset.
+type PresetRow = (String, bool, Vec<(String, String)>);
+/// (changed as (control, previous, current), skipped with reasons, already as wanted).
+type PresetResult = (Vec<(String, String, String)>, Vec<String>, u32);
+
 /// Charts never need more than this many points; keeps replies small.
 const MAX_HISTORY_POINTS: usize = 600;
 
@@ -54,6 +59,7 @@ type ControlRow = (String, String, Vec<String>, String, bool);
 
 fn to_fdo(e: SvcError) -> fdo::Error {
     match e {
+        SvcError::Failed(_) => fdo::Error::Failed(e.to_string()),
         SvcError::UnknownControl(_) | SvcError::BadArgument(_) => fdo::Error::InvalidArgs(e.to_string()),
         SvcError::Control(ControlError::Invalid { .. }) => fdo::Error::InvalidArgs(e.to_string()),
         SvcError::Control(ControlError::Unsupported(_)) => fdo::Error::NotSupported(e.to_string()),
@@ -149,6 +155,53 @@ impl Iface {
         eprintln!("ideapad-controld: set {id:?}={value:?} (requested by {})", hdr.sender().map(|s| s.as_str()).unwrap_or("?"));
         let a = self.worker.call(move |s| s.set(&id, &value)).ok_or_else(worker_gone)?.map_err(to_fdo)?;
         Ok((a.previous, a.current, a.changed))
+    }
+
+    /// Built-in presets, then your own. Read-only.
+    async fn presets(&self) -> fdo::Result<Vec<PresetRow>> {
+        let all = self.worker.call(|s| s.presets()).ok_or_else(worker_gone)?;
+        Ok(all.into_iter().map(|p| (p.name, p.builtin, p.steps)).collect())
+    }
+
+    /// Create or replace one of your presets. Needs polkit authorisation.
+    async fn preset_save(
+        &self,
+        name: String,
+        steps: Vec<(String, String)>,
+        #[zbus(header)] hdr: zbus::message::Header<'_>,
+        #[zbus(connection)] conn: &zbus::Connection,
+    ) -> fdo::Result<()> {
+        self.authorize(&hdr, conn).await?;
+        eprintln!("ideapad-controld: save preset {name:?} (requested by {})", hdr.sender().map(|s| s.as_str()).unwrap_or("?"));
+        self.worker.call(move |s| s.preset_save(&name, &steps)).ok_or_else(worker_gone)?.map(|_| ()).map_err(to_fdo)
+    }
+
+    /// Delete one of your presets. Needs polkit authorisation.
+    async fn preset_delete(
+        &self,
+        name: String,
+        #[zbus(header)] hdr: zbus::message::Header<'_>,
+        #[zbus(connection)] conn: &zbus::Connection,
+    ) -> fdo::Result<()> {
+        self.authorize(&hdr, conn).await?;
+        eprintln!("ideapad-controld: delete preset {name:?} (requested by {})", hdr.sender().map(|s| s.as_str()).unwrap_or("?"));
+        self.worker.call(move |s| s.preset_delete(&name)).ok_or_else(worker_gone)?.map_err(to_fdo)
+    }
+
+    /// Apply a preset (one authorisation for the whole bundle).
+    async fn preset_apply(
+        &self,
+        name: String,
+        #[zbus(header)] hdr: zbus::message::Header<'_>,
+        #[zbus(connection)] conn: &zbus::Connection,
+    ) -> fdo::Result<PresetResult> {
+        self.authorize(&hdr, conn).await?;
+        eprintln!("ideapad-controld: apply preset {name:?} (requested by {})", hdr.sender().map(|s| s.as_str()).unwrap_or("?"));
+        let o = self.worker.call(move |s| s.preset_apply(&name)).ok_or_else(worker_gone)?.map_err(to_fdo)?;
+        for (id, from, to) in &o.changed {
+            eprintln!("ideapad-controld: preset: {id}: {from} -> {to}");
+        }
+        Ok((o.changed, o.skipped, o.unchanged))
     }
 
     /// Auto power mode: (enabled, charger plugged in, maximum currently applied). Read-only.

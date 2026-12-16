@@ -24,6 +24,12 @@ pub type SaverRow = (bool, u8, bool);
 /// (hour start, profile, on battery, seconds, watt-hours): one hour of usage.
 pub type UsageTuple = (u64, String, bool, f64, f64);
 
+/// (name, built in, steps as (control, value)): one preset.
+pub type PresetRow = (String, bool, Vec<(String, String)>);
+
+/// What applying a preset did: (changed as (control, previous, current), skipped with reasons, already as wanted).
+pub type PresetResult = (Vec<(String, String, String)>, Vec<String>, u32);
+
 /// (timestamp, cpu °C, gpu °C, gpu W, battery %, battery W, charging). Missing values are NaN.
 pub type SampleRow = (u64, f64, f64, f64, f64, f64, bool);
 
@@ -100,6 +106,26 @@ impl Client {
     /// (NaN when not discharging).
     pub fn insights(&self) -> Result<(Vec<UsageTuple>, f64), String> {
         block_on(self.proxy.call("Insights", &())).map_err(err_text)
+    }
+
+    /// Built-in presets, then your own.
+    pub fn presets(&self) -> Result<Vec<PresetRow>, String> {
+        block_on(self.proxy.call("Presets", &())).map_err(err_text)
+    }
+
+    /// Create or replace one of your presets (needs authorization).
+    pub fn preset_save(&self, name: &str, steps: &[(String, String)]) -> Result<(), String> {
+        block_on(self.proxy.call("PresetSave", &(name, steps.to_vec()))).map_err(err_text)
+    }
+
+    /// Delete one of your presets (needs authorization).
+    pub fn preset_delete(&self, name: &str) -> Result<(), String> {
+        block_on(self.proxy.call("PresetDelete", &(name,))).map_err(err_text)
+    }
+
+    /// Apply a preset (needs authorization, asked once for the whole bundle).
+    pub fn preset_apply(&self, name: &str) -> Result<PresetResult, String> {
+        block_on(self.proxy.call("PresetApply", &(name,))).map_err(err_text)
     }
 
     /// Battery wear over time.

@@ -12,6 +12,7 @@ USAGE:
     ideapad-control set <control> <value> [--dry-run] [--direct] [--bus session] [--root <dir>]
     ideapad-control auto [on|off|status] [--bus session]
     ideapad-control saver [on [percent]|off|status] [--bus session]
+    ideapad-control preset [list|apply <name> [--dry-run]|save <name> [control=value ...]|delete <name>] [--bus session]
     ideapad-control insights [--csv] [--bus session]
     ideapad-control history [--window <secs>] [--bus session]
 
@@ -26,6 +27,13 @@ OPTIONS:
 `controls` and `set` go through the ideapad-controld daemon when it is running, which
 asks polkit for permission. If it isn't running they fall back to direct mode.
 Run `ideapad-control controls` to list controls and their allowed values.
+
+`preset` works with bundles of settings (needs the daemon). `preset list` shows the built-in ones
+and yours; `preset apply Name` applies one with a single authorization, skipping anything this
+laptop lacks or that is already set (`--dry-run` shows what it would do). `preset save Name`
+stores your current settings under a name; add `control=value` pairs to define one by hand, e.g.
+`preset save Gaming profile=performance cpu-boost=on`. Saving under an existing name replaces
+it. Built-in presets can't be replaced or deleted.
 
 `insights` summarises usage from the daemon's hourly records (35 days): energy used on battery,
 time on battery and plugged in, average draw per power profile, and the time left at the recent
@@ -44,7 +52,7 @@ set before. Conservation mode is never touched. Off by default; `auto on` / `aut
 fn main() -> ExitCode {
     let mut args = std::env::args().skip(1);
     let cmd = match args.next() {
-        Some(c) if matches!(c.as_str(), "status" | "controls" | "set" | "auto" | "saver" | "insights" | "history") => c,
+        Some(c) if matches!(c.as_str(), "status" | "controls" | "set" | "auto" | "saver" | "insights" | "history" | "preset") => c,
         Some(c) if c == "-h" || c == "--help" => {
             print!("{USAGE}");
             return ExitCode::SUCCESS;
@@ -119,6 +127,7 @@ fn main() -> ExitCode {
         }
         "auto" => auto_power(client.as_ref(), &positional),
         "saver" => battery_saver(client.as_ref(), &positional),
+        "preset" => preset(client.as_ref(), &positional, dry_run),
         "insights" => insights(client.as_ref(), csv),
         "history" => history_csv(client.as_ref(), window),
         "controls" => match &client {
@@ -156,6 +165,114 @@ fn auto_power(client: Option<&Client>, args: &[String]) -> ExitCode {
         }
         Err(e) => fail_msg(&e),
     }
+}
+
+fn preset(client: Option<&Client>, args: &[String], dry_run: bool) -> ExitCode {
+    use ideapad_control_core::presets::{describe, from_current, order_steps};
+    let Some(c) = client else {
+        return fail_msg("presets need the ideapad-controld daemon, which is not running");
+    };
+    let list = match c.presets() {
+        Ok(l) => l,
+        Err(e) => return fail_msg(&e),
+    };
+    // The name as stored (right capitalisation), for messages; what was typed if there is no such preset.
+    let canonical = |typed: &str| -> String {
+        list.iter().find(|(n, _, _)| n.to_lowercase() == typed.trim().to_lowercase()).map_or_else(|| typed.trim().to_string(), |p| p.0.clone())
+    };
+    match args.first().map(String::as_str) {
+        None | Some("list") => {
+            for (name, builtin, steps) in &list {
+                println!("{name}{}", if *builtin { "  (built in)" } else { "" });
+                println!("    {}", describe(steps));
+            }
+            ExitCode::SUCCESS
+        }
+        Some("apply") if dry_run => {
+            let Some(name) = args.get(1) else { return usage_err("preset apply <name> [--dry-run]") };
+            let Some((name, _, steps)) = list.iter().find(|(n, _, _)| n.to_lowercase() == name.trim().to_lowercase()) else {
+                return fail_msg(&format!("no preset named '{name}' (see `ideapad-control preset list`)"));
+            };
+            let controls = match c.list() {
+                Ok(l) => l,
+                Err(e) => return fail_msg(&e),
+            };
+            println!("dry run, nothing written: {name}");
+            let mut todo: Vec<(String, String)> = Vec::new();
+            for (id, value) in steps {
+                match controls.iter().find(|r| &r.0 == id) {
+                    None => println!("  {id}: skipped (not a setting in this version)"),
+                    Some(r) if !r.4 => println!("  {id}: skipped (not available on this laptop)"),
+                    Some(r) if &r.3 == value => println!("  {id}: already {value}"),
+                    Some(_) => todo.push((id.clone(), value.clone())),
+                }
+            }
+            order_steps(&mut todo);
+            for (id, value) in &todo {
+                let from = controls.iter().find(|r| &r.0 == id).map(|r| r.3.as_str()).unwrap_or("?");
+                println!("  {id}: {from} -> {value}");
+            }
+            ExitCode::SUCCESS
+        }
+        Some("apply") => {
+            let Some(name) = args.get(1) else { return usage_err("preset apply <name> [--dry-run]") };
+            match c.preset_apply(name) {
+                Ok((changed, skipped, unchanged)) => {
+                    for (id, from, to) in &changed {
+                        println!("{id}: {from} -> {to}");
+                    }
+                    for s in &skipped {
+                        println!("skipped {s}");
+                    }
+                    println!("{}: {} changed, {unchanged} already set, {} skipped", canonical(name), changed.len(), skipped.len());
+                    ExitCode::SUCCESS
+                }
+                Err(e) => fail_msg(&e),
+            }
+        }
+        Some("save") => {
+            let Some(name) = args.get(1) else { return usage_err("preset save <name> [control=value ...]") };
+            let steps: Vec<(String, String)> = if args.len() > 2 {
+                let mut v = Vec::new();
+                for pair in &args[2..] {
+                    let Some((k, val)) = pair.split_once('=') else {
+                        eprintln!("preset save: expected control=value, got '{pair}'");
+                        return ExitCode::from(2);
+                    };
+                    v.push((k.to_string(), val.to_string()));
+                }
+                v
+            } else {
+                match c.list() {
+                    Ok(rows) => from_current(&rows.iter().map(|r| (r.0.clone(), r.3.clone(), r.4)).collect::<Vec<_>>()),
+                    Err(e) => return fail_msg(&e),
+                }
+            };
+            match c.preset_save(name, &steps) {
+                Ok(()) => {
+                    println!("saved '{}': {}", name.trim(), describe(&steps));
+                    ExitCode::SUCCESS
+                }
+                Err(e) => fail_msg(&e),
+            }
+        }
+        Some("delete") => {
+            let Some(name) = args.get(1) else { return usage_err("preset delete <name>") };
+            match c.preset_delete(name) {
+                Ok(()) => {
+                    println!("deleted '{}'", canonical(name));
+                    ExitCode::SUCCESS
+                }
+                Err(e) => fail_msg(&e),
+            }
+        }
+        Some(other) => usage_err(&format!("preset: expected list, apply, save or delete, got '{other}'")),
+    }
+}
+
+fn usage_err(msg: &str) -> ExitCode {
+    eprintln!("usage: ideapad-control {msg}");
+    ExitCode::from(2)
 }
 
 fn insights(client: Option<&Client>, csv: bool) -> ExitCode {

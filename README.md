@@ -69,7 +69,15 @@ A **This laptop** page shows the model, BIOS, kernel, processor, memory, battery
 which drivers are loaded and which controls this machine supports. Serial numbers are never
 read or shown.
 
-Also: one-click **presets**, a filterable **sensor browser**, and a background
+**Presets** are named bundles of settings. Three are built in (Travel / Max runtime, Docked at
+desk, Heavy build / Compute) and you can save your own: type a name on the Controls page and
+choose "Save current", or define one from the command line. Your presets are stored by the
+daemon, applied with a single authorization, and shared between the window and the CLI. Applying
+skips anything this laptop lacks or that is already set, orders the steps safely (CPU boost on
+before leaving Power saver, boost off last) and stops at the first step that fails, telling you
+what was applied. Built-in presets cannot be replaced or deleted.
+
+Also: a filterable **sensor browser**, and a background
 **history recorder** (temperatures, power, battery charge for 24 h) with
 **battery-wear tracking** over months. Controls the machine does not offer are
 hidden or marked "not available".
@@ -143,6 +151,11 @@ ideapad-control set profile balanced      # asks for authorization via polkit
 ideapad-control auto on                   # maximum performance while plugged in (off to disable)
 ideapad-control auto status
 ideapad-control saver on 20              # battery saver at 20% (off to disable)
+ideapad-control preset list              # built-in presets and yours
+ideapad-control preset apply "Gaming"    # one authorization for the whole bundle (--dry-run to preview)
+ideapad-control preset save "Gaming"     # store the current settings under a name
+ideapad-control preset save Gaming profile=performance cpu-boost=on   # or define one by hand
+ideapad-control preset delete "Gaming"
 ideapad-control insights                 # energy used, time on battery, draw per profile, time left
 ideapad-control insights --csv           # the hourly usage rows (35 days) as CSV
 ideapad-control history --window 3600    # sensor samples from the last hour as CSV
