@@ -1,11 +1,11 @@
 //! Phase 1 backends. All read-only.
 
+use crate::platform::{boost_is_on, ideapad_dir, ideapad_file};
 use crate::{Backend, Reading, Sysfs};
 
 const DMI: &str = "/sys/class/dmi/id";
 const BAT: &str = "/sys/class/power_supply";
 const PROFILES: &str = "/sys/class/platform-profile";
-const IDEAPAD: &str = "/sys/bus/platform/devices/VPC2004:00";
 const CPUFREQ0: &str = "/sys/devices/system/cpu/cpu0/cpufreq";
 const DRM: &str = "/sys/class/drm";
 const HWMON: &str = "/sys/class/hwmon";
@@ -93,7 +93,7 @@ impl Backend for PlatformProfile {
 pub struct IdeapadAcpi;
 impl Backend for IdeapadAcpi {
     fn name(&self) -> &'static str { "IdeaPad controls" }
-    fn detect(&self, fs: &Sysfs) -> bool { fs.exists(IDEAPAD) }
+    fn detect(&self, fs: &Sysfs) -> bool { ideapad_dir(fs).is_some() }
     fn read(&self, fs: &Sysfs) -> Vec<Reading> {
         let mut out = Vec::new();
         for (file, label) in [
@@ -101,11 +101,11 @@ impl Backend for IdeapadAcpi {
             ("fn_lock", "Fn lock"),
             ("usb_charging", "Always-on USB charging"),
         ] {
-            if let Some(v) = fs.read(&format!("{IDEAPAD}/{file}")) {
+            if let Some(v) = ideapad_file(fs, file).and_then(|p| fs.read(&p)) {
                 out.push(Reading::boolean("IdeaPad controls", label, v == "1"));
             }
         }
-        if let Some(v) = fs.read_i64(&format!("{IDEAPAD}/fan_mode")) {
+        if let Some(v) = ideapad_file(fs, "fan_mode").and_then(|p| fs.read_i64(&p)) {
             out.push(Reading::int("IdeaPad controls", "Fan mode (raw)", v));
         }
         out
@@ -127,7 +127,7 @@ impl Backend for Cpu {
         ] {
             if let Some(v) = fs.read(&format!("{CPUFREQ0}/{file}")) { out.push(Reading::text("CPU", label, v)); }
         }
-        if let Some(v) = fs.read("/sys/devices/system/cpu/cpufreq/boost") { out.push(Reading::boolean("CPU", "Boost", v == "1")); }
+        if let Some(on) = boost_is_on(fs) { out.push(Reading::boolean("CPU", "Boost", on)); }
         if let Some(khz) = fs.read_i64(&format!("{CPUFREQ0}/scaling_cur_freq")) {
             out.push(Reading::float("CPU", "cpu0 frequency", khz as f64 / 1000.0, "MHz"));
         }

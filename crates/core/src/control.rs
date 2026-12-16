@@ -147,7 +147,9 @@ pub fn find_control(id: &str) -> Option<Box<dyn Control>> {
 
 // ----------------------------------------------- conservation mode
 
-const CONSERVATION: &str = "/sys/bus/platform/devices/VPC2004:00/conservation_mode";
+use crate::platform::ideapad_file;
+
+const CONSERVATION_ATTR: &str = "conservation_mode";
 
 /// Lenovo battery conservation mode (caps charging around 55-60%) via `ideapad_acpi`.
 pub struct ConservationMode;
@@ -156,14 +158,15 @@ impl Control for ConservationMode {
     fn id(&self) -> &'static str { "conservation" }
     fn describe(&self) -> &'static str { "Battery conservation mode (limits charge to extend battery lifespan)" }
     fn allowed(&self) -> &'static [&'static str] { &["on", "off"] }
-    fn detect(&self, fs: &Sysfs) -> bool { fs.exists(CONSERVATION) }
+    fn detect(&self, fs: &Sysfs) -> bool { ideapad_file(fs, CONSERVATION_ATTR).is_some() }
 
     fn current(&self, fs: &Sysfs) -> Result<String, Error> {
-        match fs.read(CONSERVATION).as_deref() {
+        let path = ideapad_file(fs, CONSERVATION_ATTR).ok_or(Error::Unsupported("conservation"))?;
+        match fs.read(&path).as_deref() {
             Some("1") => Ok("on".into()),
             Some("0") => Ok("off".into()),
-            Some(other) => Err(Error::Io(format!("unexpected value '{other}' in {CONSERVATION}"))),
-            None => Err(Error::Io(format!("cannot read {CONSERVATION}"))),
+            Some(other) => Err(Error::Io(format!("unexpected value '{other}' in {path}"))),
+            None => Err(Error::Io(format!("cannot read {path}"))),
         }
     }
 
@@ -175,11 +178,12 @@ impl Control for ConservationMode {
         }
     }
 
-    fn via(&self) -> String { format!("write to {CONSERVATION}") }
+    fn via(&self) -> String { format!("write to /sys/bus/platform/devices/VPC2004:*/{CONSERVATION_ATTR}") }
 
     fn write(&self, fs: &Sysfs, canonical: &str) -> Result<(), Error> {
+        let path = ideapad_file(fs, CONSERVATION_ATTR).ok_or(Error::Unsupported("conservation"))?;
         let raw = if canonical == "on" { "1" } else { "0" };
-        fs.write(CONSERVATION, raw).map_err(|e| map_io(CONSERVATION, e))
+        fs.write(&path, raw).map_err(|e| map_io(&path, e))
     }
 }
 

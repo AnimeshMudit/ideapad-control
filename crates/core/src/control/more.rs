@@ -3,12 +3,11 @@
 //! validate, write, read back (see `Control::apply`).
 
 use super::{map_io, Control, Error};
+use crate::platform::{boost_is_on, boost_switch, ideapad_file};
 use crate::Sysfs;
 
 const POWER_SUPPLY: &str = "/sys/class/power_supply";
 const LEDS: &str = "/sys/class/leds";
-const IDEAPAD: &str = "/sys/bus/platform/devices/VPC2004:00";
-const BOOST: &str = "/sys/devices/system/cpu/cpufreq/boost";
 
 fn parse_on_off(control: &'static str, allowed: &'static [&'static str], input: &str) -> Result<String, Error> {
     match input.trim().to_ascii_lowercase().as_str() {
@@ -108,11 +107,23 @@ impl Control for CpuBoost {
     fn id(&self) -> &'static str { "cpu-boost" }
     fn describe(&self) -> &'static str { "CPU boost clocks (off = cooler and longer battery, slower peak speed)" }
     fn allowed(&self) -> &'static [&'static str] { &["on", "off"] }
-    fn detect(&self, fs: &Sysfs) -> bool { fs.exists(BOOST) }
-    fn current(&self, fs: &Sysfs) -> Result<String, Error> { read_on_off(fs, BOOST) }
+    fn detect(&self, fs: &Sysfs) -> bool { boost_switch(fs).is_some() }
+    fn current(&self, fs: &Sysfs) -> Result<String, Error> {
+        let s = boost_switch(fs).ok_or(Error::Unsupported("cpu-boost"))?;
+        match boost_is_on(fs) {
+            Some(true) => Ok("on".into()),
+            Some(false) => Ok("off".into()),
+            None => Err(Error::Io(format!("unexpected value in {}", s.path))),
+        }
+    }
     fn parse(&self, input: &str) -> Result<String, Error> { parse_on_off("cpu-boost", self.allowed(), input) }
-    fn via(&self) -> String { format!("write to {BOOST}") }
-    fn write(&self, fs: &Sysfs, canonical: &str) -> Result<(), Error> { write_on_off(fs, BOOST, canonical) }
+    fn via(&self) -> String { "write to /sys/devices/system/cpu/cpufreq/boost (or intel_pstate/no_turbo)".into() }
+    fn write(&self, fs: &Sysfs, canonical: &str) -> Result<(), Error> {
+        let s = boost_switch(fs).ok_or(Error::Unsupported("cpu-boost"))?;
+        // intel_pstate/no_turbo says "1" when boost is OFF.
+        let on = canonical == "on";
+        write_on_off(fs, s.path, if on != s.inverted { "on" } else { "off" })
+    }
 }
 
 // ------------------------------------------------- keyboard backlight
@@ -180,18 +191,20 @@ impl Control for KbdBacklight {
 pub struct FnLock;
 
 impl FnLock {
-    fn path() -> String { format!("{IDEAPAD}/fn_lock") }
+    fn path(fs: &Sysfs) -> Option<String> { ideapad_file(fs, "fn_lock") }
 }
 
 impl Control for FnLock {
     fn id(&self) -> &'static str { "fn-lock" }
     fn describe(&self) -> &'static str { "Fn lock (on = F1-F12 act as plain function keys)" }
     fn allowed(&self) -> &'static [&'static str] { &["on", "off"] }
-    fn detect(&self, fs: &Sysfs) -> bool { fs.exists(&Self::path()) }
-    fn current(&self, fs: &Sysfs) -> Result<String, Error> { read_on_off(fs, &Self::path()) }
+    fn detect(&self, fs: &Sysfs) -> bool { Self::path(fs).is_some() }
+    fn current(&self, fs: &Sysfs) -> Result<String, Error> { read_on_off(fs, &Self::path(fs).ok_or(Error::Unsupported("fn-lock"))?) }
     fn parse(&self, input: &str) -> Result<String, Error> { parse_on_off("fn-lock", self.allowed(), input) }
-    fn via(&self) -> String { format!("write to {}", Self::path()) }
-    fn write(&self, fs: &Sysfs, canonical: &str) -> Result<(), Error> { write_on_off(fs, &Self::path(), canonical) }
+    fn via(&self) -> String { "write to /sys/bus/platform/devices/VPC2004:*/fn_lock".into() }
+    fn write(&self, fs: &Sysfs, canonical: &str) -> Result<(), Error> {
+        write_on_off(fs, &Self::path(fs).ok_or(Error::Unsupported("fn-lock"))?, canonical)
+    }
 }
 
 // ------------------------------------------------------ USB charging
@@ -200,16 +213,18 @@ impl Control for FnLock {
 pub struct UsbCharging;
 
 impl UsbCharging {
-    fn path() -> String { format!("{IDEAPAD}/usb_charging") }
+    fn path(fs: &Sysfs) -> Option<String> { ideapad_file(fs, "usb_charging") }
 }
 
 impl Control for UsbCharging {
     fn id(&self) -> &'static str { "usb-charging" }
     fn describe(&self) -> &'static str { "Always-on USB charging (ports keep powering devices while the laptop is off)" }
     fn allowed(&self) -> &'static [&'static str] { &["on", "off"] }
-    fn detect(&self, fs: &Sysfs) -> bool { fs.exists(&Self::path()) }
-    fn current(&self, fs: &Sysfs) -> Result<String, Error> { read_on_off(fs, &Self::path()) }
+    fn detect(&self, fs: &Sysfs) -> bool { Self::path(fs).is_some() }
+    fn current(&self, fs: &Sysfs) -> Result<String, Error> { read_on_off(fs, &Self::path(fs).ok_or(Error::Unsupported("usb-charging"))?) }
     fn parse(&self, input: &str) -> Result<String, Error> { parse_on_off("usb-charging", self.allowed(), input) }
-    fn via(&self) -> String { format!("write to {}", Self::path()) }
-    fn write(&self, fs: &Sysfs, canonical: &str) -> Result<(), Error> { write_on_off(fs, &Self::path(), canonical) }
+    fn via(&self) -> String { "write to /sys/bus/platform/devices/VPC2004:*/usb_charging".into() }
+    fn write(&self, fs: &Sysfs, canonical: &str) -> Result<(), Error> {
+        write_on_off(fs, &Self::path(fs).ok_or(Error::Unsupported("usb-charging"))?, canonical)
+    }
 }

@@ -74,11 +74,12 @@ pub fn discharging(report: Report) -> bool {
 impl Sample {
     pub fn from_report(ts: u64, report: Report) -> Sample {
         let nan = f64::NAN;
+        let roles = crate::roles::Roles::detect(report);
         Sample {
             ts,
-            cpu_c: exact(report, "k10temp Tctl").unwrap_or(nan),
-            gpu_c: exact(report, "amdgpu edge").unwrap_or(nan),
-            gpu_w: exact(report, "amdgpu package power").unwrap_or(nan),
+            cpu_c: exact(report, roles.cpu_temp_label()).unwrap_or(nan),
+            gpu_c: exact(report, roles.gpu_temp_label()).unwrap_or(nan),
+            gpu_w: exact(report, roles.gpu_power_label()).unwrap_or(nan),
             bat_pct: battery(report, " charge").and_then(|r| num(&r.value)).unwrap_or(nan),
             bat_w: battery(report, " power draw").and_then(|r| num(&r.value)).unwrap_or(nan),
             charging: matches!(
@@ -134,6 +135,18 @@ mod tests {
         assert_eq!((s.cpu_c, s.gpu_c, s.gpu_w), (47.5, 41.0, 6.4));
         assert_eq!((s.bat_pct, s.bat_w), (71.0, 23.5));
         assert!(s.charging);
+    }
+
+    #[test]
+    fn an_intel_laptop_with_bat1_records_its_own_sensors() {
+        let r = vec![
+            ("Battery", vec![Reading::float("Battery", "BAT1 charge", 64.0, "%"), Reading::float("Battery", "BAT1 power draw", 9.5, "W"), Reading::text("Battery", "BAT1 status", "Discharging")]),
+            ("Sensors", vec![Reading::float("Sensors", "coretemp Package id 0", 58.0, "°C")]),
+        ];
+        let s = Sample::from_report(7, &r);
+        assert_eq!((s.cpu_c, s.bat_pct, s.bat_w), (58.0, 64.0, 9.5));
+        assert!(s.gpu_c.is_nan() && s.gpu_w.is_nan(), "no GPU sensor: a gap, not a zero");
+        assert!(!s.charging);
     }
 
     #[test]

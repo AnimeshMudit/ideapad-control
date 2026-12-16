@@ -421,3 +421,97 @@ fn profile_write_is_verified_with_the_daemon_not_the_kernel_file() {
     assert_eq!(*state.borrow(), "performance");
     assert_eq!(gets(&log), 2, "detect once + verify once; the previous value came from the kernel file");
 }
+
+// ------------------------------------------------ other machines (fake trees)
+
+const NO_TURBO: &str = "/sys/devices/system/cpu/intel_pstate/no_turbo";
+
+fn no_turbo(d: &Dir) -> String {
+    fs::read_to_string(d.path().join(NO_TURBO.trim_start_matches('/'))).unwrap()
+}
+
+fn boost_control() -> Box<dyn Control> {
+    all_controls().into_iter().find(|c| c.id() == "cpu-boost").unwrap()
+}
+
+#[test]
+fn intel_cpu_boost_reads_no_turbo_the_right_way_round() {
+    let d = Dir::new();
+    put(d.path(), NO_TURBO, "0\n");
+    let fs = Sysfs::with_root(d.path());
+    let c = boost_control();
+    assert!(c.detect(&fs));
+    assert_eq!(c.current(&fs).unwrap(), "on", "no_turbo=0 means boost is on");
+    put(d.path(), NO_TURBO, "1\n");
+    assert_eq!(c.current(&fs).unwrap(), "off");
+}
+
+#[test]
+fn intel_cpu_boost_writes_no_turbo_the_right_way_round_and_verifies() {
+    let d = Dir::new();
+    put(d.path(), NO_TURBO, "0\n");
+    let fs = Sysfs::with_root(d.path());
+    let a = boost_control().apply(&fs, "off").unwrap();
+    assert_eq!(a, Applied { previous: "on".into(), current: "off".into(), changed: true });
+    assert_eq!(no_turbo(&d).trim(), "1", "boost off is no_turbo=1");
+    let a = boost_control().apply(&fs, "on").unwrap();
+    assert!(a.changed);
+    assert_eq!(no_turbo(&d).trim(), "0", "boost on is no_turbo=0");
+    assert!(!boost_control().apply(&fs, "on").unwrap().changed, "already on: nothing written");
+}
+
+#[test]
+fn the_amd_boost_file_wins_when_both_exist() {
+    let d = Dir::new();
+    put(d.path(), "/sys/devices/system/cpu/cpufreq/boost", "1\n");
+    put(d.path(), NO_TURBO, "1\n"); // would mean "off" if it were used
+    assert_eq!(boost_control().current(&Sysfs::with_root(d.path())).unwrap(), "on");
+}
+
+#[test]
+fn a_laptop_without_any_boost_switch_does_not_offer_one() {
+    let d = Dir::new();
+    let fs = Sysfs::with_root(d.path());
+    let c = boost_control();
+    assert!(!c.detect(&fs));
+    assert!(matches!(c.current(&fs), Err(Error::Unsupported("cpu-boost"))));
+    assert!(matches!(c.apply(&fs, "off"), Err(Error::Unsupported("cpu-boost"))));
+}
+
+#[test]
+fn ideapad_controls_work_on_another_instance_number() {
+    let d = Dir::new();
+    put(d.path(), "/sys/bus/platform/devices/VPC2004:02/conservation_mode", "0\n");
+    put(d.path(), "/sys/bus/platform/devices/VPC2004:02/fn_lock", "0\n");
+    put(d.path(), "/sys/bus/platform/devices/VPC2004:02/usb_charging", "1\n");
+    let fs = Sysfs::with_root(d.path());
+    for (id, from, to, file) in [("conservation", "off", "on", "conservation_mode"), ("fn-lock", "off", "on", "fn_lock"), ("usb-charging", "on", "off", "usb_charging")] {
+        let c = all_controls().into_iter().find(|c| c.id() == id).unwrap();
+        assert!(c.detect(&fs), "{id}");
+        let a = c.apply(&fs, to).unwrap();
+        assert_eq!((a.previous.as_str(), a.current.as_str()), (from, to), "{id}");
+        let on_disk = fs::read_to_string(d.path().join(format!("sys/bus/platform/devices/VPC2004:02/{file}"))).unwrap();
+        assert_eq!(on_disk.trim(), if to == "on" { "1" } else { "0" }, "{id}");
+    }
+}
+
+#[test]
+fn a_non_ideapad_has_none_of_the_ideapad_switches() {
+    let d = Dir::new();
+    let fs = Sysfs::with_root(d.path());
+    for id in ["conservation", "fn-lock", "usb-charging"] {
+        let c = all_controls().into_iter().find(|c| c.id() == id).unwrap();
+        assert!(!c.detect(&fs), "{id}");
+        assert!(matches!(c.current(&fs), Err(Error::Unsupported(_))), "{id}");
+    }
+}
+
+#[test]
+fn an_ideapad_that_lacks_some_switches_offers_only_the_ones_it_has() {
+    let d = Dir::new();
+    put(d.path(), "/sys/bus/platform/devices/VPC2004:00/conservation_mode", "0\n"); // no fn_lock, no usb_charging
+    let fs = Sysfs::with_root(d.path());
+    let has = |id: &str| all_controls().into_iter().find(|c| c.id() == id).unwrap().detect(&fs);
+    assert!(has("conservation"));
+    assert!(!has("fn-lock") && !has("usb-charging"));
+}

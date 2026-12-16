@@ -8,6 +8,7 @@ ideapad-control - hardware status and validated controls
 
 USAGE:
     ideapad-control status [--json] [--root <dir>]
+    ideapad-control report [--root <dir>]
     ideapad-control controls [--direct] [--bus session] [--root <dir>]
     ideapad-control set <control> <value> [--dry-run] [--direct] [--bus session] [--root <dir>]
     ideapad-control auto [on|off|status] [--bus session]
@@ -27,6 +28,10 @@ OPTIONS:
 `controls` and `set` go through the ideapad-controld daemon when it is running, which
 asks polkit for permission. If it isn't running they fall back to direct mode.
 Run `ideapad-control controls` to list controls and their allowed values.
+
+`report` prints what this laptop's kernel exposes (model, drivers, which controls are offered, sensors,
+power supplies) as Markdown to paste into an issue. It never includes serial numbers or other
+identifiers, and needs neither the daemon nor root.
 
 `preset` works with bundles of settings (needs the daemon). `preset list` shows the built-in ones
 and yours; `preset apply Name` applies one with a single authorization, skipping anything this
@@ -52,7 +57,7 @@ set before. Conservation mode is never touched. Off by default; `auto on` / `aut
 fn main() -> ExitCode {
     let mut args = std::env::args().skip(1);
     let cmd = match args.next() {
-        Some(c) if matches!(c.as_str(), "status" | "controls" | "set" | "auto" | "saver" | "insights" | "history" | "preset") => c,
+        Some(c) if matches!(c.as_str(), "status" | "report" | "controls" | "set" | "auto" | "saver" | "insights" | "history" | "preset") => c,
         Some(c) if c == "-h" || c == "--help" => {
             print!("{USAGE}");
             return ExitCode::SUCCESS;
@@ -123,6 +128,11 @@ fn main() -> ExitCode {
             } else {
                 print_text(&report);
             }
+            ExitCode::SUCCESS
+        }
+        "report" => {
+            let controls: Vec<(String, bool)> = all_controls().iter().map(|c| (c.id().to_string(), c.detect(&fs))).collect();
+            print!("{}", ideapad_control_core::compat::compat_report(&fs, &controls));
             ExitCode::SUCCESS
         }
         "auto" => auto_power(client.as_ref(), &positional),

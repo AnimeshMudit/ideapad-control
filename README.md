@@ -11,8 +11,9 @@ plus live graphs and battery-wear tracking.
 
 **Status: early (0.1).** Developed and tested on one machine only (IdeaPad
 Slim 5 14AKP10, AMD Ryzen AI 7, CachyOS, Hyprland). Other IdeaPads that use the
-mainline `ideapad-laptop` driver will probably work, but that is unverified.
-Please report what you find.
+mainline `ideapad-laptop` driver should work, because nothing is hard-coded to one
+model (see [Other laptops](#other-laptops)), but that is checked only against
+simulated machines. Please report what you find.
 
 ## Screenshots
 
@@ -37,7 +38,7 @@ Full-page captures from a real run on the tested machine (15-minute history wind
 | Power | Power profile (saver / balanced / performance) | `power-profiles-daemon` (`powerprofilesctl`) |
 | Battery | Charge type (fast / standard / long life) | `power_supply/BAT*/charge_types` |
 | Battery | Conservation mode | `ideapad-laptop` (`conservation_mode`) |
-| CPU | Boost on/off | `cpufreq/boost` |
+| CPU | Boost on/off | `cpufreq/boost` (AMD) or `intel_pstate/no_turbo` (Intel) |
 | Keyboard | Backlight level, Fn lock | LED class, `ideapad-laptop` (`fn_lock`) |
 | Ports | Always-on USB charging | `ideapad-laptop` (`usb_charging`) |
 
@@ -81,6 +82,29 @@ Also: a filterable **sensor browser**, and a background
 **history recorder** (temperatures, power, battery charge for 24 h) with
 **battery-wear tracking** over months. Controls the machine does not offer are
 hidden or marked "not available".
+
+### Other laptops
+
+A control is offered only when the kernel exposes it, and the window finds the battery and the
+CPU and GPU sensors by what the machine reports (`BAT0` or `BAT1`, `k10temp` or `coretemp`,
+and so on) instead of assuming mine. Things a laptop lacks are marked "Not exposed by this
+laptop" and left out of the graphs. The IdeaPad switches are found on whichever
+`VPC2004:*` platform device the driver creates, and CPU boost works through either the AMD
+`cpufreq/boost` file or Intel's `intel_pstate/no_turbo` (which means the opposite, and is
+handled). Auto power mode, the battery saver, presets and usage insights only use those
+detected pieces.
+
+All of that is covered by tests against fake machines (an Intel laptop with `BAT1`, an
+IdeaPad with a different device number, one lacking half the switches), but I have only had
+one real laptop. If you have another IdeaPad, run
+
+```bash
+ideapad-control report
+```
+
+and paste the output into an issue: it lists the model, drivers, which controls are offered and
+which sensors exist, and never includes serial numbers or other identifiers. Add
+what worked and what did not.
 
 ### What it deliberately does not do
 There is no **camera switch**. The kernel exposes `camera_power` and accepts writes, but on the

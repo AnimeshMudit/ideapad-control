@@ -61,6 +61,7 @@ pub fn system_info(fs: &Sysfs) -> Vec<InfoRow> {
         rows.push(InfoRow { group: "Drivers", label: module, value: (if present { "loaded" } else { "not loaded" }).to_string() });
     }
     push(&mut rows, "Drivers", "amd_pstate", fs.read("/sys/devices/system/cpu/amd_pstate/status").map(|s| format!("{s} mode")));
+    push(&mut rows, "Drivers", "intel_pstate", fs.read("/sys/devices/system/cpu/intel_pstate/status").map(|s| format!("{s} mode")));
     push(&mut rows, "Drivers", "Platform profiles", fs.read("/sys/firmware/acpi/platform_profile_choices").map(|c| c.split_whitespace().collect::<Vec<_>>().join(" / ")));
     rows
 }

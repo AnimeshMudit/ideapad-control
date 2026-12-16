@@ -33,6 +33,7 @@ use std::time::Duration;
 use theme::{AMBER, BLUE, FAINT, GREEN, MONO, MUTED, PEACH, TEXT};
 use ideapad_control_client::{AutoRow, Bus, Client, ControlRow, HealthRow, PresetResult, PresetRow, SampleRow, SaverRow, UsageTuple};
 use ideapad_control_core::presets;
+use ideapad_control_core::roles::Roles;
 use ideapad_control_core::history::battery_energy_wh;
 use ideapad_control_core::insights::{self, UsageRow};
 use ideapad_control_core::sysinfo::{system_info, InfoRow};
@@ -72,8 +73,11 @@ enum Page {
 const PAGES: [(Page, &str); 4] =
     [(Page::Controls, "Controls"), (Page::Metrics, "Metrics"), (Page::Sensors, "Sensors"), (Page::Laptop, "This laptop")];
 
-/// Readings pinned on first launch (a pin is only shown if the machine has that reading).
-const DEFAULT_PINS: [&str; 4] = ["BAT0 charge", "BAT0 power draw", "cpu0 frequency", "amd-pmf profile"];
+/// Readings pinned on first launch, for this machine's battery name (a pin is only shown if the
+/// machine has that reading).
+fn default_pins(roles: &Roles) -> Vec<String> {
+    vec![roles.battery_label("charge"), roles.battery_label("power draw"), "cpu0 frequency".into(), "amd-pmf profile".into()]
+}
 
 /// Chart time windows offered in the UI: (label, seconds).
 /// Battery saver levels offered in the window (the daemon accepts 5..50).
@@ -152,6 +156,8 @@ struct App {
     /// Remaining steps of a running preset, and its name.
     /// Built-in presets and yours, as the daemon reports them (the built-ins until it answers).
     presets: Vec<PresetRow>,
+    /// Whether the default pins have been chosen yet (they depend on this machine's battery name).
+    pins_seeded: bool,
     /// The name typed for saving the current settings.
     preset_input: String,
     filter: String,
@@ -216,7 +222,8 @@ impl App {
             preset_input: String::new(),
             filter: String::new(),
             group: None,
-            pins: DEFAULT_PINS.iter().map(|s| s.to_string()).collect(),
+            pins: Vec::new(),
+            pins_seeded: false,
             copied: 0,
             shot,
             shot_started: false,
@@ -339,6 +346,12 @@ impl App {
             Message::Collected(report) => {
                 self.collecting = false;
                 self.report = report;
+                if !self.pins_seeded && !self.report.is_empty() {
+                    self.pins_seeded = true;
+                    if self.pins.is_empty() {
+                        self.pins = default_pins(&self.roles());
+                    }
+                }
                 Task::none()
             }
             Message::ShotWindow(Some(id)) => window::screenshot(id).map(Message::Shot),
@@ -694,6 +707,11 @@ impl App {
         self.report.iter().flat_map(|(_, rs)| rs).find(|r| r.label == label).map(|r| &r.value)
     }
 
+    /// Which readings are this machine's battery and CPU/GPU sensors (names differ between laptops).
+    fn roles(&self) -> Roles {
+        Roles::detect(&self.report)
+    }
+
     fn float(&self, label: &str) -> Option<f64> {
         match self.reading(label)? {
             Value::Float { v, .. } => Some(*v),
@@ -723,7 +741,7 @@ impl App {
     }
 
     fn discharging(&self) -> bool {
-        self.text_of("BAT0 status") == "Discharging"
+        self.text_of(&self.roles().battery_label("status")) == "Discharging"
     }
 
     fn snapshot_text(&self) -> String {
@@ -786,9 +804,9 @@ impl App {
 
         let fmt = |v: Option<f64>, unit: &str| v.map_or("n/a".to_string(), |v| format!("{v:.0} {unit}"));
         let mut quick = row![
-            text(fmt(self.float("k10temp Tctl"), "°C")).size(13).font(MONO).color(MUTED),
+            text(fmt(self.float(self.roles().cpu_temp_label()), "°C")).size(13).font(MONO).color(MUTED),
             text("|").size(13).color(FAINT),
-            text(fmt(self.float("BAT0 charge"), "%")).size(13).font(MONO).color(MUTED),
+            text(fmt(self.float(&self.roles().battery_label("charge")), "%")).size(13).font(MONO).color(MUTED),
         ]
         .spacing(8);
         if let Some(left) = self.time_left() {
@@ -843,16 +861,22 @@ impl App {
             column![
                 head(
                     "Power profile",
-                    "Applies to CPU and platform power limits via amd-pmf.",
+                    "Applies to CPU and platform power limits through the system power profile service.",
                     self.segmented("profile", &[("Power saver", "power-saver"), ("Balanced", "balanced"), ("Performance", "performance")]),
                 ),
                 divider(),
-                row![
-                    info_tile("Governor", self.text_of("Governor")),
-                    info_tile("Energy preference", self.text_of("Energy preference")),
-                    info_tile("Platform target", self.text_of("amd-pmf profile")),
-                ]
-                .spacing(10),
+                {
+                    let mut tiles = row![
+                        info_tile("Governor", self.text_of("Governor")),
+                        info_tile("Energy preference", self.text_of("Energy preference")),
+                    ]
+                    .spacing(10);
+                    // AMD platforms report a power-management target; others have no such reading.
+                    if self.reading("amd-pmf profile").is_some() {
+                        tiles = tiles.push(info_tile("Platform target", self.text_of("amd-pmf profile")));
+                    }
+                    tiles
+                },
             ]
             .spacing(14),
         );
@@ -1005,19 +1029,19 @@ impl App {
 
     fn snapshot_panel(&self) -> Element<'_, Message> {
         let fmt = |v: Option<f64>, unit: &str, prec: usize| v.map_or("n/a".to_string(), |v| format!("{v:.prec$} {unit}"));
-        let draw = match (self.float("BAT0 power draw"), self.text_of("BAT0 status").as_str()) {
+        let draw = match (self.float(&self.roles().battery_label("power draw")), self.text_of(&self.roles().battery_label("status")).as_str()) {
             (Some(w), s) => format!("{w:.1} W {}", s.to_lowercase()),
             (None, _) => "n/a".into(),
         };
         let tiles = column![
             row![
-                stat_tile("CPU temp", fmt(self.float("k10temp Tctl"), "°C", 0), theme::TEXT),
-                stat_tile("GPU temp", fmt(self.float("amdgpu edge"), "°C", 0), theme::TEXT)
+                stat_tile("CPU temp", fmt(self.float(self.roles().cpu_temp_label()), "°C", 0), theme::TEXT),
+                stat_tile("GPU temp", fmt(self.float(self.roles().gpu_temp_label()), "°C", 0), theme::TEXT)
             ]
             .spacing(10),
             row![
-                stat_tile("Battery", fmt(self.float("BAT0 charge"), "%", 0), GREEN),
-                stat_tile("Health", fmt(self.float("BAT0 health"), "%", 0), theme::TEXT)
+                stat_tile("Battery", fmt(self.float(&self.roles().battery_label("charge")), "%", 0), GREEN),
+                stat_tile("Health", fmt(self.float(&self.roles().battery_label("health")), "%", 0), theme::TEXT)
             ]
             .spacing(10),
         ]
@@ -1033,16 +1057,21 @@ impl App {
                 .align_y(Alignment::Center),
                 tiles,
                 container(space::vertical()).width(Length::Fill).height(1).style(theme::line),
-                row![text("BAT0 draw").size(12).font(MONO).color(MUTED), space::horizontal(), text(draw).size(12).font(MONO)],
+                row![text("Battery draw").size(12).font(MONO).color(MUTED), space::horizontal(), text(draw).size(12).font(MONO)],
             ]
             .spacing(12),
         )
     }
 
+    /// Why a control cannot be shown: the daemon is off, or this laptop's kernel does not offer it.
+    fn unavailable(&self) -> &'static str {
+        unavailable_text(self.client.is_some())
+    }
+
     /// A row of mutually exclusive options.
     fn segmented(&self, id: &'static str, options: &[(&'static str, &'static str)]) -> Element<'_, Message> {
         if !self.available(id) {
-            return text("Not available").size(13).color(FAINT).into();
+            return text(self.unavailable()).size(13).color(FAINT).into();
         }
         let current = self.control(id).map(|c| c.3.as_str()).unwrap_or("");
         let enabled = self.can_act(id);
@@ -1062,7 +1091,7 @@ impl App {
     fn switch(&self, id: &'static str, name: &'static str, hint: &'static str) -> Element<'_, Message> {
         let labels = column![text(name).size(15), text(hint).size(12).color(MUTED)].spacing(3).width(Length::Fill);
         let Some(c) = self.control(id).filter(|c| c.4) else {
-            return row![labels, text("Not available").size(13).color(FAINT)].align_y(Alignment::Center).into();
+            return row![labels, text(self.unavailable()).size(13).color(FAINT)].align_y(Alignment::Center).into();
         };
         let on = c.3 == "on";
         row![labels, self.switch_control(id, on)].spacing(16).align_y(Alignment::Center).into()
@@ -1148,24 +1177,24 @@ impl App {
     fn metrics_page(&self) -> Element<'_, Message> {
         let fmt = |v: Option<f64>, unit: &str, prec: usize| v.map_or("n/a".to_string(), |v| format!("{v:.prec$} {unit}"));
         let batt_sub = {
-            let s = self.text_of("BAT0 status");
-            match self.float("BAT0 power draw") {
+            let s = self.text_of(&self.roles().battery_label("status"));
+            match self.float(&self.roles().battery_label("power draw")) {
                 Some(w) => format!("{s} · {w:.1} W"),
                 None => s,
             }
         };
         let health_sub = format!(
             "{:.1} / {:.1} Wh · {} cycles",
-            self.float("BAT0 full capacity").unwrap_or(f64::NAN),
-            self.float("BAT0 design capacity").unwrap_or(f64::NAN),
-            self.float("BAT0 cycles").map_or("?".to_string(), |c| format!("{c:.0}")),
+            self.float(&self.roles().battery_label("full capacity")).unwrap_or(f64::NAN),
+            self.float(&self.roles().battery_label("design capacity")).unwrap_or(f64::NAN),
+            self.float(&self.roles().battery_label("cycles")).map_or("?".to_string(), |c| format!("{c:.0}")),
         );
         let cards = row![
-            metric_card("CPU", fmt(self.float("k10temp Tctl"), "°C", 0), "Package temperature".into(), MUTED, PEACH),
-            metric_card("GPU", fmt(self.float("amdgpu edge"), "°C", 0), "Integrated AMD GPU".into(), MUTED, BLUE),
-            metric_card("GPU power", fmt(self.float("amdgpu package power"), "W", 1), "Package draw".into(), MUTED, BLUE),
-            metric_card("Battery", fmt(self.float("BAT0 charge"), "%", 0), batt_sub, GREEN, GREEN),
-            metric_card("Battery health", fmt(self.float("BAT0 health"), "%", 0), health_sub, MUTED, GREEN),
+            metric_card("CPU", fmt(self.float(self.roles().cpu_temp_label()), "°C", 0), "Package temperature".into(), MUTED, PEACH),
+            metric_card("GPU", fmt(self.float(self.roles().gpu_temp_label()), "°C", 0), "Graphics".into(), MUTED, BLUE),
+            metric_card("GPU power", fmt(self.float(self.roles().gpu_power_label()), "W", 1), "Package draw".into(), MUTED, BLUE),
+            metric_card("Battery", fmt(self.float(&self.roles().battery_label("charge")), "%", 0), batt_sub, GREEN, GREEN),
+            metric_card("Battery health", fmt(self.float(&self.roles().battery_label("health")), "%", 0), health_sub, MUTED, GREEN),
         ]
         .spacing(12);
 
@@ -1224,7 +1253,7 @@ impl App {
     }
 
     fn summary_panel(&self) -> Element<'_, Message> {
-        let s = summary::summarize(&self.samples, self.float("BAT0 charge"), self.float("BAT0 full capacity"), self.discharging());
+        let s = summary::summarize(&self.samples, self.float(&self.roles().battery_label("charge")), self.float(&self.roles().battery_label("full capacity")), self.discharging());
         let remaining = match (s.remaining_h, self.discharging()) {
             (Some(h), _) => summary::fmt_hours(h),
             (None, false) => "on charger".into(),
@@ -1505,6 +1534,12 @@ fn value_color(v: &Value) -> Color {
     }
 }
 
+/// What to show where a control cannot be: with the daemon up the controls list is complete, so a
+/// missing one is something this laptop's kernel does not offer; with it down nothing is known.
+fn unavailable_text(daemon_up: bool) -> &'static str {
+    if daemon_up { "Not exposed by this laptop" } else { "Needs the daemon" }
+}
+
 fn panel<'a>(content: impl Into<Element<'a, Message>>) -> Element<'a, Message> {
     container(content).padding(20).width(Length::Fill).style(theme::panel).into()
 }
@@ -1741,6 +1776,49 @@ mod tests {
         assert!(before < a.status_anim.interpolate_with(|v| v, a.now));
     }
 
+    fn intel_report() -> super::Report {
+        use ideapad_control_core::Reading;
+        vec![
+            (
+                "Battery",
+                vec![
+                    Reading::text("Battery", "BAT1 status", "Discharging"),
+                    Reading::float("Battery", "BAT1 charge", 50.0, "%"),
+                    Reading::float("Battery", "BAT1 full capacity", 60.0, "Wh"),
+                    Reading::float("Battery", "BAT1 power draw", 10.0, "W"),
+                ],
+            ),
+            ("Sensors", vec![Reading::float("Sensors", "coretemp Package id 0", 61.0, "°C")]),
+        ]
+    }
+
+    #[test]
+    fn another_laptops_battery_and_sensors_are_found_by_role() {
+        let mut a = app();
+        a.report = intel_report();
+        assert!(a.discharging(), "BAT1 status is read, not BAT0");
+        assert_eq!(a.float(a.roles().cpu_temp_label()), Some(61.0));
+        assert_eq!(a.float(&a.roles().battery_label("charge")), Some(50.0));
+        a.recent_watts = 10.0;
+        assert_eq!(a.time_left().as_deref(), Some("3 h 00 m"), "time left works with BAT1");
+        for page in [Page::Controls, Page::Metrics, Page::Sensors, Page::Laptop] {
+            let _ = a.update(Message::Page(page));
+            let _ = a.view(); // no AMD sensors, no GPU: every page still builds
+        }
+    }
+
+    #[test]
+    fn default_pins_follow_this_machines_battery_name() {
+        let mut a = app();
+        assert!(a.pins.is_empty(), "nothing is pinned before the first readings arrive");
+        let _ = a.update(Message::Collected(intel_report()));
+        assert_eq!(a.pins[0], "BAT1 charge");
+        assert_eq!(a.pins[1], "BAT1 power draw");
+        a.pins.clear();
+        let _ = a.update(Message::Collected(intel_report()));
+        assert!(a.pins.is_empty(), "defaults are chosen once, not re-added after the user unpins");
+    }
+
     fn custom(name: &str) -> ideapad_control_client::PresetRow {
         (name.into(), false, vec![("profile".into(), "performance".into()), ("cpu-boost".into(), "on".into())])
     }
@@ -1767,6 +1845,13 @@ mod tests {
         let _ = a.update(Message::PresetSave);
         let _ = a.update(Message::PresetDelete("Gaming".into()));
         assert!(!a.busy, "no client, so nothing started");
+    }
+
+    #[test]
+    fn an_unavailable_control_says_why() {
+        assert_eq!(app().unavailable(), "Needs the daemon", "no daemon in tests");
+        assert_eq!(super::unavailable_text(true), "Not exposed by this laptop");
+        assert_eq!(super::unavailable_text(false), "Needs the daemon");
     }
 
     #[test]
