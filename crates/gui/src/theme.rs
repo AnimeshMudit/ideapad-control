@@ -73,32 +73,74 @@ pub fn tile(_: &Theme) -> container::Style {
 }
 
 /// Segmented-control option: amber when selected, quiet otherwise.
-pub fn segment(selected: bool) -> impl Fn(&Theme, button::Status) -> button::Style {
+/// Linear blend of two colours (alpha included); `t` is clamped to 0..=1.
+pub fn mix(a: Color, b: Color, t: f32) -> Color {
+    let t = t.clamp(0.0, 1.0);
+    Color { r: a.r + (b.r - a.r) * t, g: a.g + (b.g - a.g) * t, b: a.b + (b.b - a.b) * t, a: a.a + (b.a - a.a) * t }
+}
+
+/// A segmented-control option. `t` is how selected it is, 0..=1, so the amber highlight can fade.
+pub fn segment_glow(t: f32) -> impl Fn(&Theme, button::Status) -> button::Style {
     move |_, status| {
-        let (bg, fg) = if selected {
-            (Some(Background::Color(AMBER)), ON_AMBER)
-        } else {
-            match status {
-                button::Status::Hovered | button::Status::Pressed => (Some(Background::Color(HOVER)), TEXT),
-                button::Status::Disabled => (None, FAINT),
-                button::Status::Active => (None, TEXT),
-            }
+        let clear = Color { a: 0.0, ..AMBER };
+        let (idle_bg, idle_fg) = match status {
+            button::Status::Hovered | button::Status::Pressed => (HOVER, TEXT),
+            button::Status::Disabled => (clear, FAINT),
+            button::Status::Active => (clear, TEXT),
         };
-        button::Style { background: bg, text_color: fg, border: Border { radius: 7.0.into(), ..Default::default() }, ..Default::default() }
+        button::Style {
+            background: Some(Background::Color(mix(idle_bg, AMBER, t))),
+            text_color: mix(idle_fg, ON_AMBER, t),
+            border: Border { radius: 7.0.into(), ..Default::default() },
+            ..Default::default()
+        }
     }
 }
 
-/// Top navigation tab.
-pub fn nav(selected: bool) -> impl Fn(&Theme, button::Status) -> button::Style {
+/// A top-bar tab. `t` is how selected it is, 0..=1.
+pub fn nav_glow(t: f32) -> impl Fn(&Theme, button::Status) -> button::Style {
     move |_, status| {
         let hovered = matches!(status, button::Status::Hovered | button::Status::Pressed);
-        let bg = if selected { Some(Background::Color(HOVER)) } else if hovered { Some(Background::Color(Color { a: 0.5, ..HOVER })) } else { None };
+        let idle_bg = if hovered { Color { a: 0.5, ..HOVER } } else { Color { a: 0.0, ..HOVER } };
         button::Style {
-            background: bg,
-            text_color: if selected { TEXT } else { MUTED },
-            border: Border { color: if selected { INSET_BORDER } else { Color::TRANSPARENT }, width: 1.0, radius: 8.0.into() },
+            background: Some(Background::Color(mix(idle_bg, HOVER, t))),
+            text_color: mix(MUTED, TEXT, t),
+            border: Border { color: mix(Color { a: 0.0, ..INSET_BORDER }, INSET_BORDER, t), width: 1.0, radius: 8.0.into() },
             ..Default::default()
         }
+    }
+}
+
+const SWITCH_OFF: Color = Color::from_rgb8(0x2f, 0x2c, 0x29);
+
+/// Track of the sliding switch; `t` is 0 (off) to 1 (on).
+pub fn switch_track(t: f32, enabled: bool) -> impl Fn(&Theme) -> container::Style {
+    move |_| {
+        let c = mix(SWITCH_OFF, AMBER, t);
+        let c = if enabled { c } else { Color { a: c.a * 0.5, ..c } };
+        container::Style { background: Some(Background::Color(c)), border: Border { radius: 12.0.into(), ..Default::default() }, ..Default::default() }
+    }
+}
+
+/// Knob of the sliding switch.
+pub fn switch_knob(t: f32, enabled: bool) -> impl Fn(&Theme) -> container::Style {
+    move |_| {
+        let c = mix(FAINT, ON_AMBER, t);
+        let c = if enabled { c } else { Color { a: c.a * 0.6, ..c } };
+        container::Style { background: Some(Background::Color(c)), border: Border { radius: 9.0.into(), ..Default::default() }, ..Default::default() }
+    }
+}
+
+/// A button with no visuals of its own (the switch draws itself).
+pub fn bare_button(_: &Theme, _: button::Status) -> button::Style {
+    button::Style::default()
+}
+
+/// Page background laid over a freshly shown page and faded out: `alpha` 1 (hidden) to 0 (gone).
+pub fn veil(alpha: f32) -> impl Fn(&Theme) -> container::Style {
+    move |_| container::Style {
+        background: (alpha > 0.003).then(|| Background::Color(Color { a: alpha.clamp(0.0, 1.0), ..BG })),
+        ..Default::default()
     }
 }
 

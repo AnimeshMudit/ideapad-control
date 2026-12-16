@@ -21,9 +21,12 @@ mod theme;
 
 use chart::{Bolt, Chart, Series, YRange};
 use iced::widget::scrollable::AbsoluteOffset;
-use iced::widget::{operation, Id, button, canvas, column, container, responsive, row, scrollable, space, text, text_input, toggler};
+use iced::animation::{Animation, Easing};
+use iced::widget::{operation, stack, Id, button, canvas, column, container, responsive, row, scrollable, space, text, text_input};
 use iced::widget::text::Wrapping;
-use iced::{clipboard, time, window, Alignment, Color, Element, Length, Size, Subscription, Task};
+use iced::time::Instant;
+use iced::{clipboard, time, window, Alignment, Color, Element, Length, Padding, Size, Subscription, Task};
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
@@ -111,6 +114,8 @@ enum Message {
     Tick,
     /// A background sensor read finished.
     Collected(Report),
+    /// One animation frame (only subscribed to while something is moving).
+    Frame(Instant),
     Connected(Option<Arc<Client>>),
     ControlsLoaded(Result<Vec<ControlRow>, String>),
     Set(&'static str, &'static str),
@@ -162,6 +167,15 @@ struct App {
     chart_to: f64,
     /// Drawn chart geometry: temperature, power, charge, health.
     caches: [canvas::Cache; 4],
+    /// Animation clock: the time of the last animation frame.
+    now: Instant,
+    /// Eased selected/on highlights (nav tabs, segments, switches, window picker), keyed "group:key".
+    glows: HashMap<String, Animation<bool>>,
+    /// A freshly shown page fades and slides in: 0 -> 1.
+    page_anim: Animation<f32>,
+    /// The status line fades in whenever its text changes.
+    status_anim: Animation<f32>,
+    status_seen: String,
 }
 
 fn unix_now() -> f64 {
@@ -205,6 +219,11 @@ impl App {
             collecting: false,
             chart_to: unix_now(),
             caches: std::array::from_fn(|_| canvas::Cache::new()),
+            now: Instant::now(),
+            glows: HashMap::new(),
+            page_anim: Animation::new(1.0).quick().easing(Easing::EaseOutCubic),
+            status_anim: Animation::new(1.0).quick().easing(Easing::EaseOutCubic),
+            status_seen: String::new(),
         };
         (app, Self::connect(bus))
     }
@@ -244,7 +263,11 @@ impl App {
 
     fn update(&mut self, message: Message) -> Task<Message> {
         let started = perf::start();
+        let is_frame = matches!(message, Message::Frame(_));
         let task = self.update_inner(message);
+        if !is_frame {
+            self.sync_animations();
+        }
         perf::end(perf::Kind::Update, started);
         task
     }
@@ -323,8 +346,18 @@ impl App {
                     }
                 }
             }
+            Message::Frame(at) => {
+                self.now = at;
+                if !self.animating(Instant::now()) {
+                    self.now = Instant::now(); // settle on the final values
+                }
+                Task::none()
+            }
             Message::Page(p) => {
                 self.page = p;
+                let at = Instant::now();
+                self.page_anim = Animation::new(0.0).quick().easing(Easing::EaseOutCubic).go(1.0, at);
+                self.now = at;
                 Task::none()
             }
             Message::Window(secs) => {
@@ -436,7 +469,67 @@ impl App {
     }
 
     fn subscription(&self) -> Subscription<Message> {
-        time::every(Duration::from_secs(2)).map(|_| Message::Tick)
+        let tick = time::every(Duration::from_secs(2)).map(|_| Message::Tick);
+        // Frames are only requested while something is actually moving, so an idle window costs nothing.
+        if self.animating(Instant::now()) {
+            Subscription::batch([tick, window::frames().map(Message::Frame)])
+        } else {
+            tick
+        }
+    }
+
+    // ---------------------------------------------------------- animation
+
+    fn animating(&self, at: Instant) -> bool {
+        self.page_anim.is_animating(at)
+            || self.status_anim.is_animating(at)
+            || self.glows.values().any(|a| a.is_animating(at))
+    }
+
+    /// How selected/on something is right now, 0..=1 (eased while it changes).
+    fn glow(&self, group: &str, key: &str, selected: bool) -> f32 {
+        match self.glows.get(&format!("{group}:{key}")) {
+            Some(a) => a.interpolate(0.0, 1.0, self.now),
+            None => f32::from(selected),
+        }
+    }
+
+    /// Point a highlight at its new target; it only animates when the target changed.
+    fn aim(&mut self, group: &str, key: &str, selected: bool, at: Instant) {
+        let a = self.glows.entry(format!("{group}:{key}")).or_insert_with(|| Animation::new(selected).quick().easing(Easing::EaseOutCubic));
+        if a.value() != selected {
+            a.go_mut(selected, at);
+        }
+    }
+
+    /// Run after every update: start the eases that the new state calls for.
+    fn sync_animations(&mut self) {
+        let at = Instant::now();
+        for (page, name) in PAGES {
+            let selected = self.page == page;
+            self.aim("page", name, selected, at);
+        }
+        for (label, secs) in WINDOWS {
+            let selected = self.window == secs;
+            self.aim("window", label, selected, at);
+        }
+        let rows: Vec<(String, Vec<String>, String)> = self.controls.iter().map(|c| (c.0.clone(), c.2.clone(), c.3.clone())).collect();
+        for (id, allowed, current) in rows {
+            if allowed.len() == 2 && allowed.iter().any(|v| v == "on") {
+                self.aim("sw", &id, current == "on", at);
+            } else {
+                for v in &allowed {
+                    self.aim(&id, v, current == *v, at);
+                }
+            }
+        }
+        if self.status != self.status_seen {
+            self.status_seen = self.status.clone();
+            self.status_anim = Animation::new(0.0).quick().easing(Easing::EaseOutCubic).go(1.0, at);
+        }
+        // Advance the clock even when nothing is moving: a finished animation then shows its final values
+        // instead of whatever the last frame drew.
+        self.now = at;
     }
 
     // ------------------------------------------------------------ helpers
@@ -503,7 +596,11 @@ impl App {
             Page::Metrics => self.metrics_page(),
             Page::Sensors => self.sensors_page(),
         };
-        let body = scrollable(container(content).padding([22, 24])).id(Id::new(BODY)).width(Length::Fill).height(Length::Fill);
+        let t = self.page_anim.interpolate_with(|v| v, self.now);
+        let padding = Padding { top: 22.0 + (1.0 - t) * 10.0, right: 24.0, bottom: 22.0, left: 24.0 };
+        let body = scrollable(container(content).padding(padding)).id(Id::new(BODY)).width(Length::Fill).height(Length::Fill);
+        let veil = container(space::vertical()).width(Length::Fill).height(Length::Fill).style(theme::veil(1.0 - t));
+        let body = stack![body, veil].width(Length::Fill).height(Length::Fill);
         column![
             container(responsive(move |size| self.top_bar(size.width))).height(Length::Fixed(60.0)),
             container(space::vertical()).width(Length::Fill).height(1).style(theme::line), body].into()
@@ -524,7 +621,7 @@ impl App {
             .iter()
             .map(|(page, name)| {
                 let selected = self.page == *page;
-                let b = button(text(*name).size(14)).padding([7, 16]).style(theme::nav(selected));
+                let b = button(text(*name).size(14)).padding([7, 16]).style(theme::nav_glow(self.glow("page", name, selected)));
                 if selected { b } else { b.on_press(Message::Page(*page)) }.into()
             })
             .collect();
@@ -638,7 +735,8 @@ impl App {
         let left = column![power, battery, cpu].spacing(16).width(Length::FillPortion(5));
         let right = column![self.presets_panel(), self.snapshot_panel()].spacing(16).width(Length::FillPortion(3));
 
-        let status = text(if self.status.is_empty() { " ".to_string() } else { self.status.clone() }).size(13).color(MUTED);
+        let fade = self.status_anim.interpolate_with(|v| v, self.now);
+        let status = text(if self.status.is_empty() { " ".to_string() } else { self.status.clone() }).size(13).color(Color { a: MUTED.a * fade, ..MUTED });
         column![title, row![left, right].spacing(16), status].spacing(18).into()
     }
 
@@ -712,7 +810,7 @@ impl App {
             .iter()
             .map(|(label, value)| {
                 let selected = current == *value;
-                let b = button(text(*label).size(13)).padding([7, 14]).style(theme::segment(selected));
+                let b = button(text(*label).size(13)).padding([7, 14]).style(theme::segment_glow(self.glow(id, value, selected)));
                 // Pressing the option that is already active would be a no-op.
                 if enabled && !selected { b.on_press(Message::Set(id, value)) } else { b }.into()
             })
@@ -727,8 +825,21 @@ impl App {
             return row![labels, text("Not available").size(13).color(FAINT)].align_y(Alignment::Center).into();
         };
         let on = c.3 == "on";
-        let t = toggler(on).size(22).on_toggle_maybe(self.can_act(id).then_some(move |now: bool| Message::Set(id, if now { "on" } else { "off" })));
-        row![labels, t].spacing(16).align_y(Alignment::Center).into()
+        row![labels, self.switch_control(id, on)].spacing(16).align_y(Alignment::Center).into()
+    }
+
+    /// A sliding on/off switch built from plain widgets, so the knob and colour can be eased.
+    fn switch_control(&self, id: &'static str, on: bool) -> Element<'_, Message> {
+        let enabled = self.can_act(id);
+        let p = self.glow("sw", id, on);
+        let knob = container(space::vertical()).width(18).height(18).style(theme::switch_knob(p, enabled));
+        let track = container(row![space::horizontal().width(Length::Fixed(3.0 + 20.0 * p)), knob].align_y(Alignment::Center))
+            .width(44)
+            .height(24)
+            .align_y(Alignment::Center)
+            .style(theme::switch_track(p, enabled));
+        let b = button(track).padding(0).style(theme::bare_button);
+        if enabled { b.on_press(Message::Set(id, if on { "off" } else { "on" })) } else { b }.into()
     }
 
     // ------------------------------------------------------------ metrics
@@ -783,7 +894,7 @@ impl App {
             .iter()
             .map(|(label, secs)| {
                 let selected = self.window == *secs;
-                let b = button(text(*label).size(13)).padding([7, 14]).style(theme::segment(selected));
+                let b = button(text(*label).size(13)).padding([7, 14]).style(theme::segment_glow(self.glow("window", label, selected)));
                 if selected { b } else { b.on_press(Message::Window(*secs)) }.into()
             })
             .collect();
@@ -1103,6 +1214,75 @@ mod tests {
                 assert_eq!(c.parse(value).unwrap(), *value, "{}: '{id}' would rewrite '{value}'", p.name);
             }
         }
+    }
+
+    use super::{App, Message, Page};
+    use std::time::Duration;
+
+    fn app() -> App {
+        App::new(false, Page::Controls, 900, None).0
+    }
+
+    fn row(id: &str, allowed: &[&str], current: &str) -> ideapad_control_client::ControlRow {
+        (id.into(), "".into(), allowed.iter().map(|s| s.to_string()).collect(), current.into(), true)
+    }
+
+    #[test]
+    fn nothing_animates_at_startup_or_when_controls_first_appear() {
+        let mut a = app();
+        assert!(!a.animating(std::time::Instant::now()));
+        a.controls = vec![row("cpu-boost", &["on", "off"], "on"), row("profile", &["power-saver", "balanced", "performance"], "balanced")];
+        a.sync_animations();
+        assert!(!a.animating(std::time::Instant::now()), "first sight of a control must not animate");
+        assert_eq!(a.glow("sw", "cpu-boost", true), 1.0);
+        assert_eq!(a.glow("profile", "balanced", true), 1.0);
+        assert_eq!(a.glow("profile", "performance", false), 0.0);
+    }
+
+    #[test]
+    fn a_changed_switch_eases_and_then_settles() {
+        let mut a = app();
+        a.controls = vec![row("cpu-boost", &["on", "off"], "on")];
+        a.sync_animations();
+        a.controls[0].3 = "off".into();
+        a.sync_animations();
+        let now = std::time::Instant::now();
+        assert!(a.animating(now), "turning a switch off must start an animation");
+        assert!(!a.animating(now + Duration::from_secs(2)), "and it must end");
+        a.now = now + Duration::from_secs(2);
+        assert_eq!(a.glow("sw", "cpu-boost", false), 0.0, "settled on its final value");
+    }
+
+    #[test]
+    fn a_segment_hands_its_highlight_to_the_new_option() {
+        let mut a = app();
+        a.controls = vec![row("profile", &["power-saver", "balanced", "performance"], "balanced")];
+        a.sync_animations();
+        a.controls[0].3 = "performance".into();
+        a.sync_animations();
+        a.now = std::time::Instant::now() + Duration::from_secs(2);
+        assert_eq!(a.glow("profile", "balanced", false), 0.0);
+        assert_eq!(a.glow("profile", "performance", true), 1.0);
+    }
+
+    #[test]
+    fn changing_page_starts_the_page_transition_and_it_ends() {
+        let mut a = app();
+        let _ = a.update(Message::Page(Page::Metrics));
+        let now = std::time::Instant::now();
+        assert!(a.animating(now));
+        assert!(!a.animating(now + Duration::from_secs(2)));
+    }
+
+    #[test]
+    fn a_new_status_message_fades_in() {
+        let mut a = app();
+        a.status = "cpu-boost: on → off".into();
+        a.sync_animations();
+        assert!(a.animating(std::time::Instant::now()));
+        let before = a.status_anim.interpolate_with(|v| v, a.now);
+        a.now += Duration::from_secs(2);
+        assert!(before < a.status_anim.interpolate_with(|v| v, a.now));
     }
 
     fn ids(steps: &[(&'static str, &'static str)]) -> Vec<String> {
