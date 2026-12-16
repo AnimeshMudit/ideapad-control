@@ -60,7 +60,11 @@ sudo ./packaging/install.sh --dry-run   # shows exactly what would change
 sudo ./packaging/install.sh
 ```
 
-This installs to `/usr/local/bin`, plus one systemd unit, one D-Bus policy and
+**Arch Linux:** a `PKGBUILD` is in [`packaging/arch/`](packaging/arch). Build and install it with
+`makepkg -si`, then run `sudo systemctl enable --now ideapad-controld.service`. Packages install
+to `/usr/bin`, so remove any copy installed with `install.sh` first. (AUR submission is planned.)
+
+The script install puts files in `/usr/local/bin`, plus one systemd unit, one D-Bus policy and
 one polkit action. It never changes any hardware setting. Remove everything with:
 
 ```bash

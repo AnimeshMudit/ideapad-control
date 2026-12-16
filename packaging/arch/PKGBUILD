@@ -1,0 +1,68 @@
+# Maintainer: Animesh Mudit
+pkgname=ideapad-control
+pkgver=0.1.0
+pkgrel=1
+pkgdesc='Hardware control panel for Lenovo IdeaPad laptops (power profile, battery limits, history)'
+arch=('x86_64')
+url='https://github.com/AnimeshMudit/ideapad-control'
+license=('MIT')
+# The binaries link only glibc and libgcc; the GUI loads the rest at run time (dlopen),
+# so they are listed by hand.
+depends=(
+  'glibc' 'gcc-libs'
+  'dbus' 'polkit' 'power-profiles-daemon' 'systemd'
+  'wayland' 'libxkbcommon' 'libx11' 'libxcb' 'libxcursor'
+  'libglvnd' 'vulkan-icd-loader'
+)
+makedepends=('cargo')
+optdepends=(
+  'vulkan-radeon: GPU-accelerated rendering on AMD graphics'
+  'vulkan-intel: GPU-accelerated rendering on Intel graphics'
+  'ttf-jetbrains-mono-nerd: monospace font used for values'
+)
+install="$pkgname.install"
+source=("$pkgname-$pkgver.tar.gz::$url/archive/v$pkgver.tar.gz")
+# Replace with the real checksum when cutting a release: updpkgsums
+sha256sums=('SKIP')
+
+prepare() {
+  cd "$pkgname-$pkgver"
+  export RUSTUP_TOOLCHAIN=stable
+  cargo fetch --locked --target "$(rustc -vV | sed -n 's/host: //p')"
+}
+
+build() {
+  cd "$pkgname-$pkgver"
+  export RUSTUP_TOOLCHAIN=stable
+  export CARGO_TARGET_DIR=target
+  cargo build --frozen --release --workspace
+}
+
+check() {
+  cd "$pkgname-$pkgver"
+  export RUSTUP_TOOLCHAIN=stable
+  export CARGO_TARGET_DIR=target
+  cargo test --frozen --workspace
+}
+
+package() {
+  cd "$pkgname-$pkgver"
+
+  for bin in ideapad-control ideapad-controld ideapad-control-gui; do
+    install -Dm755 "target/release/$bin" "$pkgdir/usr/bin/$bin"
+  done
+
+  # The repo's units and launcher point at /usr/local/bin; packages install to /usr/bin.
+  sed 's|/usr/local/bin|/usr/bin|g' packaging/ideapad-controld.service \
+    | install -Dm644 /dev/stdin "$pkgdir/usr/lib/systemd/system/ideapad-controld.service"
+  sed 's|/usr/local/bin|/usr/bin|g' packaging/ideapad-control.desktop \
+    | install -Dm644 /dev/stdin "$pkgdir/usr/share/applications/ideapad-control.desktop"
+
+  install -Dm644 packaging/org.ideapadcontrol.Daemon1.conf \
+    "$pkgdir/usr/share/dbus-1/system.d/org.ideapadcontrol.Daemon1.conf"
+  install -Dm644 packaging/org.ideapadcontrol.policy \
+    "$pkgdir/usr/share/polkit-1/actions/org.ideapadcontrol.policy"
+
+  install -Dm644 LICENSE "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
+  install -Dm644 README.md "$pkgdir/usr/share/doc/$pkgname/README.md"
+}

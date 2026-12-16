@@ -1,0 +1,18 @@
+post_install() {
+  echo ':: IdeaPad Control is installed but the background service is not started yet.'
+  echo '   Start it and enable it at boot with:'
+  echo '     sudo systemctl enable --now ideapad-controld.service'
+  echo '   Then open "IdeaPad Control" from your application menu.'
+  echo
+  echo '   If you installed it earlier with packaging/install.sh (files under /usr/local),'
+  echo '   remove that copy first with packaging/uninstall.sh, so the two do not conflict.'
+}
+
+post_upgrade() {
+  echo ':: Restart the service to use the new version:'
+  echo '     sudo systemctl try-restart ideapad-controld.service'
+}
+
+pre_remove() {
+  systemctl disable --now ideapad-controld.service >/dev/null 2>&1 || true
+}
