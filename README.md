@@ -14,6 +14,14 @@ Slim 5 14AKP10, AMD Ryzen AI 7, CachyOS, Hyprland). Other IdeaPads that use the
 mainline `ideapad-laptop` driver will probably work, but that is unverified.
 Please report what you find.
 
+## Screenshots
+
+Captured from a real run on the tested machine (15-minute history window).
+
+| Controls | Metrics | Sensors |
+|---|---|---|
+| ![Controls page](docs/screenshots/controls.png) | ![Metrics page](docs/screenshots/metrics.png) | ![Sensors page](docs/screenshots/sensors.png) |
+
 ## What it does
 
 | Area | Control | Kernel interface |

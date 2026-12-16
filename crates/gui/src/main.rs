@@ -7,6 +7,7 @@
 //! Developer flags (not needed for normal use):
 //!   --session-bus            talk to a dev daemon on the session bus
 //!   --page <controls|metrics|sensors>   open on that page
+//!   --window <seconds>       open the history charts on this window (900, 3600, 21600 or 86400)
 //!   --screenshot <file>      after ~4 s write this window's own pixels (raw RGBA) to <file> and exit.
 //!                            Captured inside the app, so no other window can ever appear in it.
 
@@ -36,9 +37,10 @@ fn main() -> iced::Result {
         Some("sensors") => Page::Sensors,
         _ => Page::Controls,
     };
+    let window = value_of("--window").and_then(|v| v.parse::<u64>().ok()).filter(|s| WINDOWS.iter().any(|w| w.1 == *s)).unwrap_or(3600);
     let shot = value_of("--screenshot").map(PathBuf::from);
 
-    iced::application(move || App::new(session, page, shot.clone()), App::update, App::view)
+    iced::application(move || App::new(session, page, window, shot.clone()), App::update, App::view)
         .title("IdeaPad Control")
         .subscription(App::subscription)
         .theme(|_: &App| theme::app())
@@ -143,7 +145,7 @@ async fn blocking<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> 
 }
 
 impl App {
-    fn new(session: bool, page: Page, shot: Option<PathBuf>) -> (Self, Task<Message>) {
+    fn new(session: bool, page: Page, window: u64, shot: Option<PathBuf>) -> (Self, Task<Message>) {
         let bus = if session { Bus::Session } else { Bus::System };
         let app = App {
             bus,
@@ -153,7 +155,7 @@ impl App {
             status: String::new(),
             busy: false,
             page,
-            window: 3600,
+            window,
             ticks: 0,
             samples: Vec::new(),
             health: Vec::new(),
