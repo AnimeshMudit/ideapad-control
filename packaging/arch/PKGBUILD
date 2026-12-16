@@ -22,8 +22,7 @@ optdepends=(
 )
 install="$pkgname.install"
 source=("$pkgname-$pkgver.tar.gz::$url/archive/v$pkgver.tar.gz")
-# Replace with the real checksum when cutting a release: updpkgsums
-sha256sums=('SKIP')
+sha256sums=('e775cb554dcfbbbc54e162e8340e93c90167545ec36b1ff02e815bff42735e43')
 
 prepare() {
   cd "$pkgname-$pkgver"
