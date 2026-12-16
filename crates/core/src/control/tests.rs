@@ -288,3 +288,47 @@ fn only_conservative_controls_opt_out_of_persistence() {
     let off: Vec<_> = all_controls().iter().filter(|c| !c.persist()).map(|c| c.id()).collect();
     assert_eq!(off, ["kbd-backlight"]);
 }
+
+// ------------------------------------------- profile vs. CPU boost (amd_pstate)
+
+/// A runner that fails `set` with the text power-profiles-daemon 0.30 gave on the tested laptop.
+struct BoostRefused(&'static str); // what `get` reports as the current profile
+impl Runner for BoostRefused {
+    fn run(&self, _program: &str, args: &[&str]) -> Result<String, String> {
+        match args {
+            ["get"] => Ok(self.0.into()),
+            _ => Err("powerprofilesctl set balanced: Failed to communicate with power-profiles-daemon: Failed to activate CPU driver 'amd_pstate': Error writing '/sys/devices/system/cpu/cpufreq/policy11/boost': Invalid argument (13)".into()),
+        }
+    }
+}
+
+fn boost_fs(value: &str) -> Dir {
+    let d = Dir::new();
+    put(d.path(), "/sys/devices/system/cpu/cpufreq/boost", value);
+    d
+}
+
+#[test]
+fn profile_failure_with_boost_off_explains_how_to_fix_it() {
+    let d = boost_fs("0\n");
+    let p = PowerProfile::new(Box::new(BoostRefused("power-saver")));
+    let msg = p.apply(&Sysfs::with_root(d.path()), "balanced").unwrap_err().to_string();
+    assert!(msg.contains("turn CPU boost on first"), "{msg}");
+    assert!(!msg.contains("g-io-error"), "{msg}");
+}
+
+#[test]
+fn profile_failure_with_boost_on_keeps_the_original_error() {
+    let d = boost_fs("1\n");
+    let p = PowerProfile::new(Box::new(BoostRefused("power-saver")));
+    let msg = p.apply(&Sysfs::with_root(d.path()), "balanced").unwrap_err().to_string();
+    assert!(msg.contains("Invalid argument"), "{msg}");
+}
+
+#[test]
+fn power_saver_failure_is_never_blamed_on_boost() {
+    let d = boost_fs("0\n");
+    let p = PowerProfile::new(Box::new(BoostRefused("balanced")));
+    let msg = p.apply(&Sysfs::with_root(d.path()), "power-saver").unwrap_err().to_string();
+    assert!(!msg.contains("turn CPU boost on first"), "{msg}");
+}

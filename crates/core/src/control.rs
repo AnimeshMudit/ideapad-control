@@ -258,10 +258,21 @@ impl Control for PowerProfile {
 
     fn via(&self) -> String { "powerprofilesctl set <profile>".into() }
 
-    fn write(&self, _fs: &Sysfs, canonical: &str) -> Result<(), Error> {
+    fn write(&self, fs: &Sysfs, canonical: &str) -> Result<(), Error> {
         // `canonical` always comes from `parse`, so it is one of `allowed()`.
         debug_assert!(self.allowed().contains(&canonical));
-        self.runner.run("powerprofilesctl", &["set", canonical]).map(|_| ()).map_err(Error::Backend)
+        self.runner.run("powerprofilesctl", &["set", canonical]).map(|_| ()).map_err(|msg| {
+            // power-profiles-daemon's amd_pstate driver writes each CPU's `boost` file when it leaves
+            // power-saver, and the kernel refuses (EINVAL) while boost is switched off globally.
+            let boost_off = fs.read_i64("/sys/devices/system/cpu/cpufreq/boost") == Some(0);
+            if boost_off && canonical != "power-saver" && msg.contains("boost") {
+                Error::Backend(format!(
+                    "can't switch to '{canonical}' while CPU boost is off (power-profiles-daemon needs it to apply that profile): turn CPU boost on first"
+                ))
+            } else {
+                Error::Backend(msg)
+            }
+        })
     }
 }
 
