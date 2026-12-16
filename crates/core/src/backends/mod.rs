@@ -100,7 +100,6 @@ impl Backend for IdeapadAcpi {
             ("conservation_mode", "Battery conservation mode"),
             ("fn_lock", "Fn lock"),
             ("usb_charging", "Always-on USB charging"),
-            ("camera_power", "Camera power"),
         ] {
             if let Some(v) = fs.read(&format!("{IDEAPAD}/{file}")) {
                 out.push(Reading::boolean("IdeaPad controls", label, v == "1"));

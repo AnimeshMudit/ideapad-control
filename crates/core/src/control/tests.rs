@@ -176,7 +176,7 @@ fn profile_set_failure_surfaces_backend_error_and_state_is_unchanged() {
 #[test]
 fn registry_exposes_all_controls() {
     let ids: Vec<_> = all_controls().iter().map(|c| c.id()).collect();
-    assert_eq!(ids, ["conservation", "profile", "charge-type", "cpu-boost", "kbd-backlight", "fn-lock", "camera-power", "usb-charging"]);
+    assert_eq!(ids, ["conservation", "profile", "charge-type", "cpu-boost", "kbd-backlight", "fn-lock", "usb-charging"]);
     assert!(find_control("nope").is_none());
 }
 
@@ -184,7 +184,6 @@ fn registry_exposes_all_controls() {
 
 const BAT_CT: &str = "/sys/class/power_supply/BAT0/charge_types";
 const KBD: &str = "/sys/class/leds/platform::kbd_backlight";
-const CAMERA: &str = "/sys/bus/platform/devices/VPC2004:00/camera_power";
 const USBCHG: &str = "/sys/bus/platform/devices/VPC2004:00/usb_charging";
 const FNLOCK: &str = "/sys/bus/platform/devices/VPC2004:00/fn_lock";
 const BOOST: &str = "/sys/devices/system/cpu/cpufreq/boost";
@@ -198,7 +197,6 @@ fn extras() -> Dir {
     put(r, &format!("{KBD}/brightness"), "0\n");
     put(r, &format!("{KBD}/max_brightness"), "2\n");
     put(r, FNLOCK, "1\n");
-    put(r, CAMERA, "1\n");
     put(r, USBCHG, "1\n");
     put(r, BOOST, "1\n");
     d
@@ -264,25 +262,28 @@ fn fn_lock_toggles() {
 }
 
 #[test]
-fn camera_power_and_usb_charging_toggle_and_verify() {
+fn usb_charging_toggles_and_verifies() {
     let d = extras();
     let fs = Sysfs::with_root(d.path());
-    assert_eq!(more::CameraPower.current(&fs).unwrap(), "on");
-    more::CameraPower.apply(&fs, "off").unwrap();
-    assert_eq!(read(&d, CAMERA).trim(), "0");
     more::UsbCharging.apply(&fs, "off").unwrap();
     assert_eq!(read(&d, USBCHG).trim(), "0");
     more::UsbCharging.apply(&fs, "on").unwrap();
     assert_eq!(read(&d, USBCHG).trim(), "1");
-    assert!(more::CameraPower.apply(&fs, "dim").is_err());
+    assert!(more::UsbCharging.apply(&fs, "dim").is_err());
 }
 
 #[test]
-fn camera_power_and_usb_charging_are_unsupported_without_their_files() {
+fn usb_charging_is_unsupported_without_its_file() {
     let d = Dir::new();
     let fs = Sysfs::with_root(d.path());
-    assert!(!more::CameraPower.detect(&fs));
+    assert!(!more::UsbCharging.detect(&fs));
     assert!(matches!(more::UsbCharging.apply(&fs, "on"), Err(Error::Unsupported("usb-charging"))));
+}
+
+#[test]
+fn there_is_no_camera_control_because_the_kernel_switch_does_nothing_on_the_tested_laptop() {
+    let ids: Vec<_> = all_controls().iter().map(|c| c.id()).collect();
+    assert!(!ids.contains(&"camera-power"));
 }
 
 #[test]

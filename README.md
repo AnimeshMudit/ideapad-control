@@ -2,8 +2,7 @@
 
 A hardware control panel for Lenovo IdeaPad laptops on Linux, written in Rust.
 It covers the everyday things Lenovo Vantage does on Windows: power profile,
-battery charging limits, CPU boost, keyboard backlight, Fn lock and USB charging
-(a camera-power switch is included but does not work yet), an **auto power mode** that maxes everything out while plugged in,
+battery charging limits, CPU boost, keyboard backlight, Fn lock and USB charging, an **auto power mode** that maxes everything out while plugged in,
 plus live graphs and battery-wear tracking.
 
 > **Not affiliated with Lenovo or AMD.** "Lenovo", "IdeaPad" and "Vantage" are
@@ -40,7 +39,7 @@ Full-page captures from a real run on the tested machine (15-minute history wind
 | Battery | Conservation mode | `ideapad-laptop` (`conservation_mode`) |
 | CPU | Boost on/off | `cpufreq/boost` |
 | Keyboard | Backlight level, Fn lock | LED class, `ideapad-laptop` (`fn_lock`) |
-| Ports | Camera power, always-on USB charging | `ideapad-laptop` (`camera_power`, `usb_charging`) |
+| Ports | Always-on USB charging | `ideapad-laptop` (`usb_charging`) |
 
 **Auto power mode** (off by default) runs in the daemon, so it works with the window
 closed. When the charger is plugged in it saves your current power profile, CPU boost
@@ -66,13 +65,11 @@ Also: one-click **presets**, a filterable **sensor browser**, and a background
 **battery-wear tracking** over months. Controls the machine does not offer are
 hidden or marked "not available".
 
-### Known issues
-
-* **Camera power does not work yet.** The switch is there and the kernel exposes
-  `camera_power`, but toggling it has not been confirmed to affect the webcam on the tested
-  machine. Treat it as unfinished and do not rely on it as a privacy switch.
-
 ### What it deliberately does not do
+There is no **camera switch**. The kernel exposes `camera_power` and accepts writes, but on the
+tested IdeaPad Slim 5 14AKP10 the webcam stays powered and enumerated, so it would be a
+privacy switch that does nothing.
+
 On the tested machine there is no safe interface for **fan control** or
 **CPU power limits (TDP)**: the firmware exposes neither through the kernel,
 and the alternatives need raw EC or `/dev/mem` access. This project will not do

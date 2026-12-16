@@ -194,26 +194,6 @@ impl Control for FnLock {
     fn write(&self, fs: &Sysfs, canonical: &str) -> Result<(), Error> { write_on_off(fs, &Self::path(), canonical) }
 }
 
-// ---------------------------------------------------- camera power
-
-/// Camera power: off cuts power to the webcam entirely (a hardware-level privacy switch).
-pub struct CameraPower;
-
-impl CameraPower {
-    fn path() -> String { format!("{IDEAPAD}/camera_power") }
-}
-
-impl Control for CameraPower {
-    fn id(&self) -> &'static str { "camera-power" }
-    fn describe(&self) -> &'static str { "Camera power (off cuts power to the webcam)" }
-    fn allowed(&self) -> &'static [&'static str] { &["on", "off"] }
-    fn detect(&self, fs: &Sysfs) -> bool { fs.exists(&Self::path()) }
-    fn current(&self, fs: &Sysfs) -> Result<String, Error> { read_on_off(fs, &Self::path()) }
-    fn parse(&self, input: &str) -> Result<String, Error> { parse_on_off("camera-power", self.allowed(), input) }
-    fn via(&self) -> String { format!("write to {}", Self::path()) }
-    fn write(&self, fs: &Sysfs, canonical: &str) -> Result<(), Error> { write_on_off(fs, &Self::path(), canonical) }
-}
-
 // ------------------------------------------------------ USB charging
 
 /// Always-on USB charging: when on, the USB ports keep powering devices while the laptop is off.

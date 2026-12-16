@@ -831,7 +831,7 @@ impl App {
 
         let cpu = panel(
             column![
-                head("CPU, keyboard & ports", "Processor boost clocks, keyboard, function keys, camera and USB power.", space::horizontal().into()),
+                head("CPU, keyboard & ports", "Processor boost clocks, keyboard, function keys and USB power.", space::horizontal().into()),
                 divider(),
                 self.switch("cpu-boost", "CPU boost clocks", "Boost off runs cooler with longer battery life, at a lower peak frequency."),
                 divider(),
@@ -847,8 +847,6 @@ impl App {
                 .align_y(Alignment::Center),
                 divider(),
                 self.switch("fn-lock", "Fn lock", "Use the F-keys as F1–F12 without holding Fn."),
-                divider(),
-                self.switch("camera-power", "Camera power", "Off cuts power to the webcam completely."),
                 divider(),
                 self.switch("usb-charging", "Always-on USB charging", "Ports keep charging phones and other devices while the laptop is off."),
             ]

@@ -131,7 +131,6 @@ pub fn extra_controls() -> Vec<Box<dyn Control>> {
         Box::new(more::CpuBoost),
         Box::new(more::KbdBacklight),
         Box::new(more::FnLock),
-        Box::new(more::CameraPower),
         Box::new(more::UsbCharging),
     ]
 }
