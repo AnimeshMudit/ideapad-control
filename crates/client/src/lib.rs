@@ -21,6 +21,9 @@ pub type AutoRow = (bool, bool, bool);
 /// Battery saver: (enabled, level in percent, applied right now)
 pub type SaverRow = (bool, u8, bool);
 
+/// (hour start, profile, on battery, seconds, watt-hours): one hour of usage.
+pub type UsageTuple = (u64, String, bool, f64, f64);
+
 /// (timestamp, cpu °C, gpu °C, gpu W, battery %, battery W, charging). Missing values are NaN.
 pub type SampleRow = (u64, f64, f64, f64, f64, f64, bool);
 
@@ -91,6 +94,12 @@ impl Client {
     /// Sensor history for the last `window_secs` (the daemon clamps it to 1 min .. 24 h).
     pub fn history(&self, window_secs: u64) -> Result<Vec<SampleRow>, String> {
         block_on(self.proxy.call("History", &(window_secs,))).map_err(err_text)
+    }
+
+    /// Hourly usage totals for the last 35 days, and the recent average draw in watts
+    /// (NaN when not discharging).
+    pub fn insights(&self) -> Result<(Vec<UsageTuple>, f64), String> {
+        block_on(self.proxy.call("Insights", &())).map_err(err_text)
     }
 
     /// Battery wear over time.

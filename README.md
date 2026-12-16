@@ -56,6 +56,15 @@ the two can never fight: going from one to the other always puts your own settin
 After **sleep**, the daemon re-applies your saved settings (firmware can reset some of them)
 and re-asserts whichever rule is active.
 
+**Energy and usage** (on the Metrics page) is kept by the daemon for 35 days: the energy
+drawn on battery over the last 24 hours, 7 days and 30 days, the time on battery and plugged
+in, the average draw per power profile, and the energy used on each of the last seven days.
+The top bar shows the time left on battery at the recent draw. Energy is only counted on
+battery, where the draw is actually measured; while charging, the battery only reports how
+fast it is being charged, so that is shown separately. Time spent asleep is never counted.
+`ideapad-control insights --csv` exports the hourly rows, and `ideapad-control history`
+exports the last hours of sensor samples.
+
 A **This laptop** page shows the model, BIOS, kernel, processor, memory, battery details,
 which drivers are loaded and which controls this machine supports. Serial numbers are never
 read or shown.
@@ -134,6 +143,9 @@ ideapad-control set profile balanced      # asks for authorization via polkit
 ideapad-control auto on                   # maximum performance while plugged in (off to disable)
 ideapad-control auto status
 ideapad-control saver on 20              # battery saver at 20% (off to disable)
+ideapad-control insights                 # energy used, time on battery, draw per profile, time left
+ideapad-control insights --csv           # the hourly usage rows (35 days) as CSV
+ideapad-control history --window 3600    # sensor samples from the last hour as CSV
 ```
 
 or open **IdeaPad Control** from your application menu.

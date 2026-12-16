@@ -6,6 +6,7 @@
 
 use crate::history::Recorder;
 use crate::service::SvcError;
+use crate::usage::Usage;
 use crate::worker::Worker;
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -30,12 +31,16 @@ pub struct Iface {
     pub worker: Arc<Worker>,
     pub auth: Auth,
     pub recorder: Arc<Recorder>,
+    pub usage: Arc<Usage>,
 }
 
 /// (timestamp, cpu °C, gpu °C, gpu W, battery %, battery W, charging). Missing values are NaN.
 type SampleRow = (u64, f64, f64, f64, f64, f64, bool);
 /// (timestamp, full capacity Wh, design capacity Wh, cycle count; -1 if unknown)
 type HealthRow = (u64, f64, f64, i64);
+
+/// (hour start, profile, on battery, seconds, watt-hours): hourly usage totals.
+type UsageRow = (u64, String, bool, f64, f64);
 
 /// Charts never need more than this many points; keeps replies small.
 const MAX_HISTORY_POINTS: usize = 600;
@@ -117,6 +122,13 @@ impl Iface {
             .into_iter()
             .map(|s| (s.ts, s.cpu_c, s.gpu_c, s.gpu_w, s.bat_pct, s.bat_w, s.charging))
             .collect()
+    }
+
+    /// Hourly usage totals for the last 35 days plus the recent average draw in watts (NaN when
+    /// not discharging). Read-only.
+    async fn insights(&self) -> (Vec<UsageRow>, f64) {
+        let rows = self.usage.rows().into_iter().map(|r| (r.hour, r.profile, r.on_battery, r.secs, r.wh)).collect();
+        (rows, self.usage.recent_discharge_watts(unix_now()))
     }
 
     /// Battery wear over time: one point per change (or per day). Read-only.

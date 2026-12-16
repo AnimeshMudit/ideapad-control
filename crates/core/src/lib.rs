@@ -5,6 +5,7 @@
 pub mod backends;
 pub mod control;
 pub mod history;
+pub mod insights;
 pub mod sysinfo;
 pub mod sysfs;
 #[cfg(test)]

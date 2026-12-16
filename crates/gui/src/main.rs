@@ -31,7 +31,9 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 use theme::{AMBER, BLUE, FAINT, GREEN, MONO, MUTED, PEACH, TEXT};
-use ideapad_control_client::{AutoRow, Bus, Client, ControlRow, HealthRow, SampleRow, SaverRow};
+use ideapad_control_client::{AutoRow, Bus, Client, ControlRow, HealthRow, SampleRow, SaverRow, UsageTuple};
+use ideapad_control_core::history::battery_energy_wh;
+use ideapad_control_core::insights::{self, UsageRow};
 use ideapad_control_core::sysinfo::{system_info, InfoRow};
 use ideapad_control_core::{collect, Reading, Sysfs, Value};
 
@@ -137,7 +139,7 @@ enum Message {
     Preset(usize),
     Window(u64),
     Page(Page),
-    HistoryLoaded(Result<(Vec<SampleRow>, Vec<HealthRow>), String>),
+    HistoryLoaded(Result<(Vec<SampleRow>, Vec<HealthRow>, Vec<UsageTuple>, f64), String>),
     Filter(String),
     Group(Option<&'static str>),
     Pin(String),
@@ -170,6 +172,9 @@ struct App {
     ticks: u32,
     samples: Vec<SampleRow>,
     health: Vec<HealthRow>,
+    /// Hourly usage totals from the daemon and its recent average draw in watts (NaN if unknown).
+    usage: Vec<UsageRow>,
+    recent_watts: f64,
     /// Remaining steps of a running preset, and its name.
     queue: Vec<(&'static str, &'static str)>,
     preset_name: &'static str,
@@ -229,6 +234,8 @@ impl App {
             ticks: 0,
             samples: Vec::new(),
             health: Vec::new(),
+            usage: Vec::new(),
+            recent_watts: f64::NAN,
             queue: Vec::new(),
             preset_name: "",
             filter: String::new(),
@@ -278,7 +285,14 @@ impl App {
 
     fn load_history(client: &Arc<Client>, window: u64) -> Task<Message> {
         let c = client.clone();
-        Task::perform(blocking(move || Ok((c.history(window)?, c.health_history()?))), Message::HistoryLoaded)
+        Task::perform(
+            blocking(move || {
+                // An older daemon has no insights: the charts still work, the usage card says so.
+                let (usage, watts) = c.insights().unwrap_or((Vec::new(), f64::NAN));
+                Ok((c.history(window)?, c.health_history()?, usage, watts))
+            }),
+            Message::HistoryLoaded,
+        )
     }
 
     /// Send one change to the daemon.
@@ -403,9 +417,11 @@ impl App {
                     None => Task::none(),
                 }
             }
-            Message::HistoryLoaded(Ok((samples, health))) => {
+            Message::HistoryLoaded(Ok((samples, health, usage, watts))) => {
                 self.samples = samples;
                 self.health = health;
+                self.usage = usage.into_iter().map(Into::into).collect();
+                self.recent_watts = watts;
                 self.refresh_charts();
                 Task::none()
             }
@@ -747,12 +763,15 @@ impl App {
         let nav = container(row(tabs).spacing(4)).padding(4).style(theme::inset);
 
         let fmt = |v: Option<f64>, unit: &str| v.map_or("n/a".to_string(), |v| format!("{v:.0} {unit}"));
-        let quick = row![
+        let mut quick = row![
             text(fmt(self.float("k10temp Tctl"), "°C")).size(13).font(MONO).color(MUTED),
             text("|").size(13).color(FAINT),
             text(fmt(self.float("BAT0 charge"), "%")).size(13).font(MONO).color(MUTED),
         ]
         .spacing(8);
+        if let Some(left) = self.time_left() {
+            quick = quick.push(text("|").size(13).color(FAINT)).push(text(format!("{left} left")).size(13).font(MONO).color(GREEN));
+        }
         let daemon = if self.client.is_some() {
             container(text("● Daemon connected").size(12).color(GREEN).wrapping(Wrapping::None)).padding([5, 12]).style(theme::pill_ok)
         } else {
@@ -1161,7 +1180,7 @@ impl App {
             .into()
         };
 
-        column![cards, container(space::vertical()).width(Length::Fill).height(1).style(theme::line), history_head, history, self.health_panel()]
+        column![cards, container(space::vertical()).width(Length::Fill).height(1).style(theme::line), history_head, history, self.insights_panel(), self.health_panel()]
             .spacing(18)
             .into()
     }
@@ -1183,6 +1202,98 @@ impl App {
                 summary_row("Est. remaining", remaining, GREEN),
             ]
             .spacing(9),
+        )
+    }
+
+    /// Time left on battery at the recent draw, e.g. `2 h 05 m`. Only while running on battery.
+    fn time_left(&self) -> Option<String> {
+        if !self.discharging() {
+            return None;
+        }
+        let hours = insights::hours_remaining(battery_energy_wh(&self.report)?, self.recent_watts)?;
+        Some(insights::format_duration(hours * 3600.0))
+    }
+
+    fn insights_panel(&self) -> Element<'_, Message> {
+        let title = text("Energy and usage").size(17);
+        let hint = "Recorded by the daemon every few seconds, kept for 35 days. Energy used is only counted on battery, where the draw is measured.";
+        if self.client.is_none() {
+            return panel(column![title, text(hint).size(12).color(MUTED), text("Usage is recorded by the daemon, which is not running.").size(14)].spacing(8));
+        }
+        if self.usage.is_empty() {
+            return panel(column![title, text(hint).size(12).color(MUTED), text("Nothing recorded yet. Usage appears after a few minutes.").size(14)].spacing(8));
+        }
+        let now = unix_now() as u64;
+        let h = insights::HOUR;
+        let cell = |s: String, color: Color, w: f32| text(s).size(13).font(MONO).color(color).width(Length::Fixed(w));
+        let head = row![
+            cell(String::new(), MUTED, 110.0),
+            cell("On battery".into(), MUTED, 100.0),
+            cell("Energy used".into(), MUTED, 110.0),
+            cell("Avg draw".into(), MUTED, 90.0),
+            cell("Plugged in".into(), MUTED, 100.0),
+        ];
+        let line = |label: String, t: &insights::Totals| -> Element<'_, Message> {
+            row![
+                cell(label, TEXT, 110.0),
+                cell(insights::format_duration(t.battery_secs), TEXT, 100.0),
+                cell(format!("{:.1} Wh", t.battery_wh), GREEN, 110.0),
+                cell(t.average_watts().map_or("n/a".into(), |w| format!("{w:.1} W")), TEXT, 90.0),
+                cell(insights::format_duration(t.plugged_secs), MUTED, 100.0),
+            ]
+            .into()
+        };
+        let mut table = column![head].spacing(8);
+        for (label, secs) in [("Last 24 h", 24 * h), ("Last 7 days", 7 * 24 * h), ("Last 30 days", 30 * 24 * h)] {
+            table = table.push(divider()).push(line(label.to_string(), &insights::totals(&self.usage, now, secs)));
+        }
+        let mut profiles = column![text("By power profile, last 7 days").size(13).color(MUTED)].spacing(8);
+        let by = insights::by_profile(&self.usage, now, 7 * 24 * h);
+        if by.is_empty() {
+            profiles = profiles.push(text("n/a").size(13).font(MONO).color(FAINT));
+        }
+        for (name, t) in &by {
+            profiles = profiles.push(divider()).push(line(name.replace('-', " "), t));
+        }
+        // One bar per rolling 24 hours, the last bar being the 24 hours up to now.
+        let daily = insights::daily_battery_wh(&self.usage, now, 7);
+        let max = daily.iter().cloned().fold(0.0_f64, f64::max).max(1.0);
+        let bars: Vec<Element<'_, Message>> = daily
+            .iter()
+            .enumerate()
+            .map(|(i, wh)| {
+                let height = (*wh / max * 90.0).max(if *wh > 0.0 { 3.0 } else { 0.0 }) as f32;
+                let label = if i == 6 { "now".to_string() } else { format!("−{}d", 6 - i) };
+                column![
+                    text(format!("{wh:.0}")).size(11).font(MONO).color(MUTED),
+                    container(space::vertical()).width(Length::Fixed(40.0)).height(Length::Fixed(height)).style(theme::bar_fill),
+                    text(label).size(11).font(MONO).color(FAINT),
+                ]
+                .spacing(4)
+                .width(Length::Fill)
+                .align_x(Alignment::Center)
+                .into()
+            })
+            .collect();
+        let chart = column![
+            text("Energy used on battery per day, Wh (each bar is a rolling 24 hours, the last one ending now)").size(13).color(MUTED),
+            container(row(bars).spacing(10).align_y(Alignment::End)).padding([10, 16]).width(Length::Fill).style(theme::inset),
+        ]
+        .spacing(8);
+        let left = match self.time_left() {
+            Some(l) => format!("About {l} left at the recent {:.1} W.", self.recent_watts),
+            None => "Time left is estimated while running on battery.".into(),
+        };
+        panel(
+            column![
+                title,
+                text(hint).size(12).color(MUTED),
+                table,
+                profiles,
+                chart,
+                text(format!("{left} Export everything with: ideapad-control insights --csv")).size(12).color(FAINT),
+            ]
+            .spacing(14),
         )
     }
 
@@ -1548,6 +1659,57 @@ mod tests {
         let _ = a.view(); // builds with and without controls
         a.controls = vec![row("cpu-boost", &["on", "off"], "on")];
         let _ = a.view();
+    }
+
+    fn battery_report(status: &str, pct: f64) -> super::Report {
+        use ideapad_control_core::Reading;
+        vec![(
+            "Battery",
+            vec![
+                Reading::text("Battery", "BAT0 status", status),
+                Reading::float("Battery", "BAT0 charge", pct, "%"),
+                Reading::float("Battery", "BAT0 full capacity", 60.0, "Wh"),
+            ],
+        )]
+    }
+
+    #[test]
+    fn time_left_is_shown_only_while_discharging_with_a_real_draw() {
+        let mut a = app();
+        a.report = battery_report("Discharging", 50.0); // 30 Wh
+        a.recent_watts = 10.0;
+        assert_eq!(a.time_left().as_deref(), Some("3 h 00 m"));
+        a.recent_watts = f64::NAN;
+        assert_eq!(a.time_left(), None, "no estimate without a recent draw");
+        a.recent_watts = 0.2;
+        assert_eq!(a.time_left(), None, "an idle draw is not a meaningful estimate");
+        a.recent_watts = 10.0;
+        a.report = battery_report("Charging", 50.0);
+        assert_eq!(a.time_left(), None, "never while plugged in");
+        a.report = Vec::new();
+        assert_eq!(a.time_left(), None, "no battery");
+    }
+
+    #[test]
+    fn the_usage_card_builds_in_every_state_and_loading_stores_the_rows() {
+        let mut a = app();
+        let _ = a.update(Message::Page(Page::Metrics));
+        let _ = a.view(); // no daemon
+        a.client = None;
+        let now = super::unix_now() as u64;
+        let hour = now - now % 3600;
+        let rows = vec![
+            (hour, "balanced".to_string(), true, 1800.0, 9.0),
+            (hour - 3600, "performance".to_string(), false, 3600.0, 12.0),
+            (hour - 3 * 86400, "power-saver".to_string(), true, 3600.0, 4.0),
+        ];
+        let _ = a.update(Message::HistoryLoaded(Ok((Vec::new(), Vec::new(), rows, 8.5))));
+        assert_eq!(a.usage.len(), 3);
+        assert_eq!(a.recent_watts, 8.5);
+        let _ = a.view();
+        let _ = a.update(Message::HistoryLoaded(Ok((Vec::new(), Vec::new(), Vec::new(), f64::NAN))));
+        assert!(a.usage.is_empty());
+        let _ = a.view(); // empty state
     }
 
     #[test]

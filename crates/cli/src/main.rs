@@ -12,6 +12,8 @@ USAGE:
     ideapad-control set <control> <value> [--dry-run] [--direct] [--bus session] [--root <dir>]
     ideapad-control auto [on|off|status] [--bus session]
     ideapad-control saver [on [percent]|off|status] [--bus session]
+    ideapad-control insights [--csv] [--bus session]
+    ideapad-control history [--window <secs>] [--bus session]
 
 OPTIONS:
     --json         machine-readable output (status)
@@ -25,6 +27,11 @@ OPTIONS:
 asks polkit for permission. If it isn't running they fall back to direct mode.
 Run `ideapad-control controls` to list controls and their allowed values.
 
+`insights` summarises usage from the daemon's hourly records (35 days): energy used on battery,
+time on battery and plugged in, average draw per power profile, and the time left at the recent
+draw. `--csv` prints the hourly rows instead. `history` prints the last `--window` seconds
+(60..86400, default 3600) of sensor samples as CSV. Both need the daemon.
+
 `saver` is the battery saver (needs the daemon): on battery, once the charge falls to the level
 (5..50 percent, default 20) it switches to Power saver with CPU boost off; plugging in puts your
 settings back. Off by default.
@@ -37,7 +44,7 @@ set before. Conservation mode is never touched. Off by default; `auto on` / `aut
 fn main() -> ExitCode {
     let mut args = std::env::args().skip(1);
     let cmd = match args.next() {
-        Some(c) if matches!(c.as_str(), "status" | "controls" | "set" | "auto" | "saver") => c,
+        Some(c) if matches!(c.as_str(), "status" | "controls" | "set" | "auto" | "saver" | "insights" | "history") => c,
         Some(c) if c == "-h" || c == "--help" => {
             print!("{USAGE}");
             return ExitCode::SUCCESS;
@@ -53,11 +60,20 @@ fn main() -> ExitCode {
     };
 
     let (mut json, mut dry_run, mut direct, mut root) = (false, false, false, None);
+    let (mut csv, mut window) = (false, 3600u64);
     let mut bus = Bus::System;
     let mut positional: Vec<String> = Vec::new();
     while let Some(a) = args.next() {
         match a.as_str() {
             "--json" => json = true,
+            "--csv" => csv = true,
+            "--window" => match args.next().and_then(|v| v.parse::<u64>().ok()) {
+                Some(w) => window = w,
+                None => {
+                    eprintln!("--window needs a number of seconds");
+                    return ExitCode::from(2);
+                }
+            },
             "--dry-run" => dry_run = true,
             "--direct" => direct = true,
             "--bus" => match args.next().as_deref() {
@@ -103,6 +119,8 @@ fn main() -> ExitCode {
         }
         "auto" => auto_power(client.as_ref(), &positional),
         "saver" => battery_saver(client.as_ref(), &positional),
+        "insights" => insights(client.as_ref(), csv),
+        "history" => history_csv(client.as_ref(), window),
         "controls" => match &client {
             Some(c) => controls_via_daemon(c),
             None => list_controls(&fs),
@@ -134,6 +152,70 @@ fn auto_power(client: Option<&Client>, args: &[String]) -> ExitCode {
             println!("auto power mode: {}", if enabled { "on" } else { "off" });
             println!("charger:         {}", if plugged { "plugged in" } else { "on battery" });
             println!("maximum applied: {}", if active { "yes (your previous settings are saved and come back on unplug)" } else { "no" });
+            ExitCode::SUCCESS
+        }
+        Err(e) => fail_msg(&e),
+    }
+}
+
+fn insights(client: Option<&Client>, csv: bool) -> ExitCode {
+    use ideapad_control_core::history::battery_energy_wh;
+    use ideapad_control_core::insights::{by_profile, daily_battery_wh, format_duration, hours_remaining, to_csv, totals, UsageRow, HOUR};
+    let Some(c) = client else {
+        return fail_msg("insights need the ideapad-controld daemon, which is not running");
+    };
+    let (tuples, recent_watts) = match c.insights() {
+        Ok(r) => r,
+        Err(e) => return fail_msg(&e),
+    };
+    let rows: Vec<UsageRow> = tuples.into_iter().map(Into::into).collect();
+    if csv {
+        print!("{}", to_csv(&rows));
+        return ExitCode::SUCCESS;
+    }
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+    if rows.is_empty() {
+        println!("no usage recorded yet: the daemon records it every few seconds; check back in a few minutes");
+    }
+    let describe = |t: &ideapad_control_core::insights::Totals| {
+        let avg = t.average_watts().map_or("n/a".to_string(), |w| format!("{w:.1} W"));
+        format!(
+            "on battery {:>8}  {:>6.1} Wh  avg {:>7}   plugged in {:>8}  put {:>5.1} Wh into the battery",
+            format_duration(t.battery_secs),
+            t.battery_wh,
+            avg,
+            format_duration(t.plugged_secs),
+            t.charged_wh
+        )
+    };
+    for (label, secs) in [("Last 24 hours", 24 * HOUR), ("Last 7 days", 7 * 24 * HOUR), ("Last 30 days", 30 * 24 * HOUR)] {
+        println!("{label:<14}{}", describe(&totals(&rows, now, secs)));
+    }
+    println!("\nBy power profile, last 7 days:");
+    for (profile, t) in by_profile(&rows, now, 7 * 24 * HOUR) {
+        println!("  {profile:<12}{}", describe(&t));
+    }
+    let daily: Vec<String> = daily_battery_wh(&rows, now, 7).iter().map(|w| format!("{w:.1}")).collect();
+    println!("\nEnergy used on battery per day (Wh, oldest first): {}", daily.join("  "));
+    let report = collect(&Sysfs::system());
+    match battery_energy_wh(&report).and_then(|wh| hours_remaining(wh, recent_watts).map(|h| (wh, h))) {
+        Some((wh, h)) => println!("Time left: about {} ({wh:.1} Wh at the recent {recent_watts:.1} W)", format_duration(h * 3600.0)),
+        None => println!("Time left: n/a (only estimated while running on battery)"),
+    }
+    ExitCode::SUCCESS
+}
+
+fn history_csv(client: Option<&Client>, window: u64) -> ExitCode {
+    let Some(c) = client else {
+        return fail_msg("history needs the ideapad-controld daemon, which is not running");
+    };
+    match c.history(window) {
+        Ok(rows) => {
+            println!("unix_time,cpu_c,gpu_c,gpu_w,battery_pct,battery_w,charging");
+            let n = |v: f64| if v.is_nan() { String::new() } else { format!("{v}") };
+            for (ts, cpu, gpu, gpu_w, pct, w, charging) in rows {
+                println!("{ts},{},{},{},{},{},{}", n(cpu), n(gpu), n(gpu_w), n(pct), n(w), u8::from(charging));
+            }
             ExitCode::SUCCESS
         }
         Err(e) => fail_msg(&e),

@@ -179,3 +179,12 @@ pub fn chip_button(selected: bool) -> impl Fn(&Theme, button::Status) -> button:
         }
     }
 }
+
+/// A filled bar in a small bar chart.
+pub fn bar_fill(_: &Theme) -> container::Style {
+    container::Style {
+        background: Some(Background::Color(GREEN)),
+        border: Border { radius: 3.0.into(), ..Border::default() },
+        ..container::Style::default()
+    }
+}

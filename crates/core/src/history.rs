@@ -59,6 +59,18 @@ fn battery<'a>(report: Report<'a>, suffix: &str) -> Option<&'a Reading> {
         .find(|r| r.label.ends_with(suffix))
 }
 
+/// Energy in the battery right now in Wh: charge percent times full capacity.
+pub fn battery_energy_wh(report: Report) -> Option<f64> {
+    let pct = battery(report, " charge").and_then(|r| num(&r.value))?;
+    let full = battery(report, " full capacity").and_then(|r| num(&r.value))?;
+    (pct.is_finite() && full > 0.0).then(|| pct / 100.0 * full)
+}
+
+/// Is the battery discharging right now (as opposed to charging, full, or not charging)?
+pub fn discharging(report: Report) -> bool {
+    matches!(battery(report, " status").map(|r| &r.value), Some(Value::Text(s)) if s == "Discharging")
+}
+
 impl Sample {
     pub fn from_report(ts: u64, report: Report) -> Sample {
         let nan = f64::NAN;
@@ -130,6 +142,22 @@ mod tests {
         assert!(s.cpu_c.is_nan() && s.gpu_c.is_nan() && s.gpu_w.is_nan());
         assert!(s.bat_pct.is_nan() && s.bat_w.is_nan());
         assert!(!s.charging);
+    }
+
+    #[test]
+    fn battery_energy_is_charge_times_full_capacity() {
+        let wh = battery_energy_wh(&report()).unwrap();
+        assert!((wh - 0.71 * 60.76).abs() < 1e-9);
+        assert_eq!(battery_energy_wh(&[]), None);
+    }
+
+    #[test]
+    fn only_the_discharging_status_counts_as_discharging() {
+        for (status, expect) in [("Charging", false), ("Discharging", true), ("Not charging", false), ("Full", false)] {
+            let r = vec![("Battery", vec![Reading::text("Battery", "BAT0 status", status)])];
+            assert_eq!(discharging(&r), expect, "{status}");
+        }
+        assert!(!discharging(&[]));
     }
 
     #[test]

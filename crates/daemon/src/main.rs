@@ -2,6 +2,7 @@ mod auto;
 mod dbus;
 mod history;
 mod service;
+mod usage;
 mod worker;
 
 use dbus::{Auth, Iface, BUS_NAME, OBJECT_PATH};
@@ -110,8 +111,9 @@ async fn run(cfg: Config) -> Result<(), Box<dyn std::error::Error>> {
         Service::new(fs, controls, state)
     }));
 
-    let recorder = Arc::new(history::Recorder::open(history_dir, unix_now()));
-    spawn_sampler(recorder.clone(), Duration::from_secs(cfg.sample_secs));
+    let recorder = Arc::new(history::Recorder::open(history_dir.clone(), unix_now()));
+    let usage = Arc::new(usage::Usage::open(history_dir, unix_now(), cfg.sample_secs));
+    spawn_sampler(recorder.clone(), usage.clone(), Duration::from_secs(cfg.sample_secs));
 
     // Re-apply saved settings before we start accepting requests.
     if let Some(results) = worker.call(|s| s.restore()) {
@@ -135,7 +137,7 @@ async fn run(cfg: Config) -> Result<(), Box<dyn std::error::Error>> {
     let builder = if dev { zbus::connection::Builder::session() } else { zbus::connection::Builder::system() };
     let _conn = builder
         .name(BUS_NAME)
-        .serve_at(OBJECT_PATH, Iface { worker, auth, recorder })
+        .serve_at(OBJECT_PATH, Iface { worker, auth, recorder, usage })
         .build()
         .await?;
 
@@ -206,7 +208,7 @@ fn unix_now() -> u64 {
 }
 
 /// Read the real sensors on a timer and feed the recorder. Reads only; never writes hardware.
-fn spawn_sampler(recorder: Arc<history::Recorder>, every: Duration) {
+fn spawn_sampler(recorder: Arc<history::Recorder>, usage: Arc<usage::Usage>, every: Duration) {
     std::thread::Builder::new()
         .name("ideapad-controld-sampler".into())
         .spawn(move || {
@@ -214,7 +216,15 @@ fn spawn_sampler(recorder: Arc<history::Recorder>, every: Duration) {
             loop {
                 let report = collect(&fs);
                 let now = unix_now();
-                recorder.record(Sample::from_report(now, &report), HealthPoint::from_report(now, &report));
+                let sample = Sample::from_report(now, &report);
+                usage.record(usage::Tick {
+                    ts: now,
+                    discharging: ideapad_control_core::history::discharging(&report),
+                    charging: sample.charging,
+                    watts: sample.bat_w,
+                    profile: usage::profile_name(&fs.read("/sys/firmware/acpi/platform_profile").unwrap_or_default()),
+                });
+                recorder.record(sample, HealthPoint::from_report(now, &report));
                 std::thread::sleep(every);
             }
         })
