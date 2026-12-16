@@ -1,6 +1,6 @@
 # Maintainer: Animesh Mudit
 pkgname=ideapad-control
-pkgver=0.1.0
+pkgver=0.1.1
 pkgrel=1
 pkgdesc='Hardware control panel for Lenovo IdeaPad laptops (power profile, battery limits, history)'
 arch=('x86_64')

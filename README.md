@@ -2,8 +2,8 @@
 
 A hardware control panel for Lenovo IdeaPad laptops on Linux, written in Rust.
 It covers the everyday things Lenovo Vantage does on Windows: power profile,
-battery charging limits, CPU boost, keyboard backlight, Fn lock, camera power and
-USB charging, an **auto power mode** that maxes everything out while plugged in,
+battery charging limits, CPU boost, keyboard backlight, Fn lock and USB charging
+(a camera-power switch is included but does not work yet), an **auto power mode** that maxes everything out while plugged in,
 plus live graphs and battery-wear tracking.
 
 > **Not affiliated with Lenovo or AMD.** "Lenovo", "IdeaPad" and "Vantage" are
@@ -53,6 +53,12 @@ Also: one-click **presets**, a filterable **sensor browser**, and a background
 **history recorder** (temperatures, power, battery charge for 24 h) with
 **battery-wear tracking** over months. Controls the machine does not offer are
 hidden or marked "not available".
+
+### Known issues
+
+* **Camera power does not work yet.** The switch is there and the kernel exposes
+  `camera_power`, but toggling it has not been confirmed to affect the webcam on the tested
+  machine. Treat it as unfinished and do not rely on it as a privacy switch.
 
 ### What it deliberately does not do
 On the tested machine there is no safe interface for **fan control** or
