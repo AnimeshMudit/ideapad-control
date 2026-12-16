@@ -8,15 +8,18 @@
 //!   --session-bus            talk to a dev daemon on the session bus
 //!   --page <controls|metrics|sensors>   open on that page
 //!   --window <seconds>       open the history charts on this window (900, 3600, 21600 or 86400)
-//!   --screenshot <file>      after ~4 s write this window's own pixels (raw RGBA) to <file> and exit.
-//!                            Captured inside the app, so no other window can ever appear in it.
+//!   --screenshot <file>      after ~4 s scroll through the page and write this window's own pixels as
+//!                            raw RGBA frames <file>.0, <file>.1, ... then exit. Captured inside the app,
+//!                            so no other window can ever appear in it. The page stops refreshing while
+//!                            capturing so the frames line up exactly.
 
 mod chart;
 mod summary;
 mod theme;
 
 use chart::{Bolt, Chart, Series, YRange};
-use iced::widget::{button, canvas, column, container, responsive, row, scrollable, space, text, text_input, toggler};
+use iced::widget::scrollable::AbsoluteOffset;
+use iced::widget::{operation, Id, button, canvas, column, container, responsive, row, scrollable, space, text, text_input, toggler};
 use iced::widget::text::Wrapping;
 use iced::{clipboard, time, window, Alignment, Color, Element, Length, Size, Subscription, Task};
 use std::path::PathBuf;
@@ -107,7 +110,13 @@ enum Message {
     Copy,
     Shot(window::Screenshot),
     ShotWindow(Option<window::Id>),
+    ShotNext,
 }
+
+/// Id of the scrollable page body (used by the developer screenshot to scroll it).
+const BODY: &str = "body";
+/// Logical height of the top bar plus its divider: it stays in place while the body scrolls.
+const TOP_BAR_H: f32 = 61.0;
 
 struct App {
     bus: Bus,
@@ -129,6 +138,9 @@ struct App {
     pins: Vec<String>,
     copied: u8,
     shot: Option<PathBuf>,
+    shot_started: bool,
+    shot_n: u32,
+    shot_last: Option<u64>,
 }
 
 fn unix_now() -> f64 {
@@ -166,6 +178,9 @@ impl App {
             pins: DEFAULT_PINS.iter().map(|s| s.to_string()).collect(),
             copied: 0,
             shot,
+            shot_started: false,
+            shot_n: 0,
+            shot_last: None,
         };
         (app, Self::connect(bus))
     }
@@ -195,11 +210,19 @@ impl App {
     fn update(&mut self, message: Message) -> Task<Message> {
         match message {
             Message::Tick => {
+                if self.shot_started {
+                    return Task::none(); // frozen while the developer screenshot scrolls through the page
+                }
                 self.report = collect(&Sysfs::system());
                 self.ticks = self.ticks.wrapping_add(1);
                 self.copied = self.copied.saturating_sub(1);
                 // Developer screenshot: wait until the first charts have had time to load.
-                let shot = if self.shot.is_some() && self.ticks == 2 { window::latest().map(Message::ShotWindow) } else { Task::none() };
+                let shot = if self.shot.is_some() && self.ticks == 2 {
+                    self.shot_started = true;
+                    window::latest().map(Message::ShotWindow)
+                } else {
+                    Task::none()
+                };
                 let net = match &self.client {
                     Some(c) => {
                         let controls = Self::load_controls(c);
@@ -216,15 +239,26 @@ impl App {
             Message::ShotWindow(Some(id)) => window::screenshot(id).map(Message::Shot),
             Message::ShotWindow(None) => Task::none(),
             Message::Shot(shot) => {
-                if let Some(path) = &self.shot {
-                    let mut out = format!("{} {}\n", shot.size.width, shot.size.height).into_bytes();
-                    out.extend_from_slice(&shot.rgba);
-                    if let Err(e) = std::fs::write(path, out) {
-                        eprintln!("could not write screenshot: {e}");
-                    }
+                let Some(path) = self.shot.clone() else { return iced::exit() };
+                // Identical to the previous frame (or a runaway page): scrolling can go no further.
+                let hash = shot.rgba.iter().fold(0xcbf29ce484222325u64, |h, b| (h ^ *b as u64).wrapping_mul(0x100000001b3));
+                if self.shot_last == Some(hash) || self.shot_n >= 14 {
+                    return iced::exit();
                 }
-                iced::exit()
+                let mut out = format!("{} {} {}\n", shot.size.width, shot.size.height, shot.scale_factor).into_bytes();
+                out.extend_from_slice(&shot.rgba);
+                if let Err(e) = std::fs::write(format!("{}.{}", path.display(), self.shot_n), out) {
+                    eprintln!("could not write screenshot: {e}");
+                    return iced::exit();
+                }
+                self.shot_last = Some(hash);
+                self.shot_n += 1;
+                // Scroll by one screen minus the fixed top bar and a generous overlap for stitching.
+                let step = shot.size.height as f32 / shot.scale_factor - TOP_BAR_H - 120.0;
+                operation::scroll_by::<Message>(Id::new(BODY), AbsoluteOffset { x: 0.0, y: step })
+                    .chain(Task::perform(blocking(|| std::thread::sleep(Duration::from_millis(600))), |_| Message::ShotNext))
             }
+            Message::ShotNext => window::latest().map(Message::ShotWindow),
             Message::Connected(c) => {
                 self.client = c;
                 match &self.client {
@@ -401,7 +435,7 @@ impl App {
             Page::Metrics => self.metrics_page(),
             Page::Sensors => self.sensors_page(),
         };
-        let body = scrollable(container(content).padding([22, 24])).width(Length::Fill).height(Length::Fill);
+        let body = scrollable(container(content).padding([22, 24])).id(Id::new(BODY)).width(Length::Fill).height(Length::Fill);
         column![
             container(responsive(move |size| self.top_bar(size.width))).height(Length::Fixed(60.0)),
             container(space::vertical()).width(Length::Fill).height(1).style(theme::line), body].into()

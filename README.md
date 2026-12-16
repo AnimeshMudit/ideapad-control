@@ -16,11 +16,19 @@ Please report what you find.
 
 ## Screenshots
 
-Captured from a real run on the tested machine (15-minute history window).
+Full-page captures from a real run on the tested machine (15-minute history window).
 
-| Controls | Metrics | Sensors |
-|---|---|---|
-| ![Controls page](docs/screenshots/controls.png) | ![Metrics page](docs/screenshots/metrics.png) | ![Sensors page](docs/screenshots/sensors.png) |
+**Controls**
+
+![Controls page](docs/screenshots/controls.png)
+
+**Metrics**
+
+![Metrics page](docs/screenshots/metrics.png)
+
+**Sensors**
+
+![Sensors page](docs/screenshots/sensors.png)
 
 ## What it does
 
