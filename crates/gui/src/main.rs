@@ -2388,7 +2388,7 @@ mod tests {
         assert!(svg.contains("viewBox=\"0 0 128 128\"") && svg.contains("#f5a312") && svg.contains("#1c1405"), "same colours as the in-app logo");
         assert_eq!(svg.matches("<polygon").count(), 1);
         let files = include_str!("../../../packaging/files.sh");
-        assert!(files.contains("ideapad-control.svg|/usr/local/share/icons/hicolor/scalable/apps/ideapad-control.svg"), "the installer places the icon where launchers look");
+        assert!(files.contains("ideapad-control.svg|/usr/share/icons/hicolor/scalable/apps/ideapad-control.svg"), "the installer places the icon where launchers look");
     }
 
     #[test]

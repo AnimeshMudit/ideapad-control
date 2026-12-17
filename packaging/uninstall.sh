@@ -64,6 +64,10 @@ for f in "${FILES[@]}"; do
   fi
 done
 
+for l in "${LEGACY[@]}"; do
+  [ -e "$DESTDIR$l" ] && { say "  $l (old location)"; run rm -f -- "$DESTDIR$l"; }
+done
+
 if ((PURGE)); then
   say "Deleting saved settings: $STATE_DIR"
   # STATE_DIR was checked above to be exactly /var/lib/ideapad-control, so this path can never collapse to "/".
@@ -73,6 +77,7 @@ else
 fi
 
 if live; then
+  refresh_icon_cache
   run systemctl daemon-reload
   run systemctl reload dbus.service || warn "could not reload D-Bus; the old bus policy lingers until reboot"
 fi

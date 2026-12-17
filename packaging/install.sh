@@ -80,6 +80,13 @@ for f in "${FILES[@]}"; do
   run install -D -m "$mode" "${OWNER[@]}" "$src" "$DESTDIR$dst"
 done
 
+for l in "${LEGACY[@]}"; do
+  if [ -e "$DESTDIR$l" ]; then
+    say "  removing old $l"
+    run rm -f -- "$DESTDIR$l"
+  fi
+done
+
 if ! live; then
   say ""
   say "Staged into $DESTDIR (nothing started, no system changes)."
@@ -87,6 +94,8 @@ if ! live; then
 fi
 
 # -------------------------------------------------- activate on the system
+refresh_icon_cache
+
 say ""
 say "Reloading systemd and D-Bus configuration..."
 run systemctl daemon-reload
