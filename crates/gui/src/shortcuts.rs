@@ -428,24 +428,24 @@ impl App {
 
     pub fn shortcuts_page(&self) -> Element<'_, Message> {
         let title = column![
-            text("Shortcuts").size(30),
-            text("Keyboard shortcuts in Hyprland: this app's actions, your own commands, and changes to the ones you already have. They are kept in ~/.config/ideapad-control; your own Hyprland config is never edited.").size(13).color(MUTED),
+            text("Shortcuts").size(theme::ty::TITLE),
+            text("Keyboard shortcuts in Hyprland: this app's actions, your own commands, and changes to the ones you already have. They are kept in ~/.config/ideapad-control; your own Hyprland config is never edited.").size(theme::ty::SMALL).color(MUTED),
         ]
         .spacing(4);
         let Some(loaded) = &self.kb.loaded else {
-            return column![title, text("Reading your shortcuts…").size(13).color(FAINT)].spacing(18).into();
+            return column![title, text("Reading your shortcuts…").size(theme::ty::SMALL).color(FAINT)].spacing(18).into();
         };
         column![title, self.kb_setup_panel(loaded), self.kb_actions_panel(loaded), self.kb_custom_panel(loaded), self.kb_all_panel(loaded)].spacing(16).into()
     }
 
     fn kb_setup_panel(&self, loaded: &Loaded) -> Element<'_, Message> {
         let state: Element<'_, Message> = match &loaded.connected {
-            Some(f) => text(format!("✓ Loaded at login by {}", f.display())).size(13).color(GREEN).into(),
+            Some(f) => text(format!("✓ Loaded at login by {}", f.display())).size(theme::ty::SMALL).color(GREEN).into(),
             None => column![
-                text("Not loaded at login yet. Add this line to your Hyprland config once (for you that is usually ~/.config/caelestia/hypr-user.lua), so the shortcuts survive a restart:").size(13).color(AMBER),
+                text("Not loaded at login yet. Add this line to your Hyprland config once (for you that is usually ~/.config/caelestia/hypr-user.lua), so the shortcuts survive a restart:").size(theme::ty::SMALL).color(AMBER),
                 row![
-                    container(text(keybinds::SETUP_LINE).size(12).font(MONO)).padding([8, 12]).style(theme::inset).width(Length::Fill),
-                    button(text("Copy line").size(13)).padding([8, 14]).style(theme::chip_button(false)).on_press(Message::KbCopyLine),
+                    container(text(keybinds::SETUP_LINE).size(theme::ty::SMALL).font(MONO)).padding([8, 12]).style(theme::inset).width(Length::Fill),
+                    button(text("Copy line").size(theme::ty::SMALL)).padding([8, 14]).style(theme::chip_button(false)).on_press(Message::KbCopyLine),
                 ]
                 .spacing(8)
                 .align_y(Alignment::Center),
@@ -453,25 +453,25 @@ impl App {
             .spacing(8)
             .into(),
         };
-        let reload = button(text("Reload Hyprland").size(13)).padding([6, 12]).style(theme::ghost);
+        let reload = button(text("Reload Hyprland").size(theme::ty::SMALL)).padding([6, 12]).style(theme::ghost);
         let reload = if self.busy || loaded.hypr.is_err() { reload } else { reload.on_press(Message::KbReload) };
         let reach: Element<'_, Message> = match &loaded.hypr {
             Ok(_) => row![
-                text("Hyprland answered, so changes apply to the running session immediately. A shortcut you remove that had taken over one of yours hands it back at the next reload.").size(12).color(MUTED).width(Length::Fill),
+                text("Hyprland answered, so changes apply to the running session immediately. A shortcut you remove that had taken over one of yours hands it back at the next reload.").size(theme::ty::SMALL).color(MUTED).width(Length::Fill),
                 reload,
             ]
             .spacing(10)
             .align_y(Alignment::Center)
             .into(),
-            Err(e) => text(format!("Hyprland could not be reached ({e}). Shortcuts are saved and apply once it loads them.")).size(12).color(AMBER).into(),
+            Err(e) => text(format!("Hyprland could not be reached ({e}). Shortcuts are saved and apply once it loads them.")).size(theme::ty::SMALL).color(AMBER).into(),
         };
-        panel(column![text("Setup").size(19), state, reach].spacing(10))
+        panel(column![text("Setup").size(theme::ty::HEADING), state, reach].spacing(10))
     }
 
     fn kb_actions_panel(&self, loaded: &Loaded) -> Element<'_, Message> {
         let mut rows = column![
-            text("This app's actions").size(19),
-            text("Pick an action and give it a key combination. Actions that change a setting ask for authorization the first time you press them (remembered for a few minutes).").size(12).color(MUTED),
+            text("This app's actions").size(theme::ty::HEADING),
+            text("Pick an action and give it a key combination. Actions that change a setting ask for authorization the first time you press them (remembered for a few minutes).").size(theme::ty::SMALL).color(MUTED),
         ]
         .spacing(10);
         for a in self.actions() {
@@ -485,14 +485,14 @@ impl App {
 
     fn kb_row(&self, a: &Action, keys: Option<String>) -> Element<'_, Message> {
         let chip: Element<'_, Message> = match &keys {
-            Some(k) => container(text(k.clone()).size(12).font(MONO)).padding([4, 9]).style(theme::chip).into(),
-            None => text("not set").size(12).color(FAINT).into(),
+            Some(k) => container(text(k.clone()).size(theme::ty::SMALL).font(MONO)).padding([4, 9]).style(theme::chip).into(),
+            None => text("not set").size(theme::ty::SMALL).color(FAINT).into(),
         };
-        let edit = button(text(if keys.is_some() { "Change" } else { "Set" }).size(13)).padding([6, 12]).style(theme::chip_button(false));
+        let edit = button(text(if keys.is_some() { "Change" } else { "Set" }).size(theme::ty::SMALL)).padding([6, 12]).style(theme::chip_button(false));
         let edit = if self.busy { edit } else { edit.on_press(Message::KbEdit(a.id.clone())) };
-        let mut r = row![text(a.label.clone()).size(14).width(Length::Fill), chip, edit].spacing(10).align_y(Alignment::Center);
+        let mut r = row![text(a.label.clone()).size(theme::ty::BODY).width(Length::Fill), chip, edit].spacing(10).align_y(Alignment::Center);
         if keys.is_some() {
-            let clear = button(text("✕").size(13)).padding([6, 10]).style(theme::ghost);
+            let clear = button(text("✕").size(theme::ty::SMALL)).padding([6, 10]).style(theme::ghost);
             r = r.push(if self.busy { clear } else { clear.on_press(Message::KbClear(a.id.clone())) });
         }
         r.into()
@@ -501,10 +501,10 @@ impl App {
     /// The keys field with its Record button, shared by both editors.
     fn kb_keys_input<'a>(&'a self, keys: &'a str, locked: bool) -> Element<'a, Message> {
         if locked {
-            return container(text(keys).size(13).font(MONO)).padding([8, 12]).style(theme::chip).into();
+            return container(text(keys).size(theme::ty::SMALL).font(MONO)).padding([8, 12]).style(theme::chip).into();
         }
-        let input = text_input("e.g. SUPER + F5", keys).on_input(Message::KbInput).on_submit(Message::KbSave).padding([8, 12]).size(13).width(Length::Fill);
-        let record = button(text(if self.kb.recording { "Press the keys… (Esc cancels)" } else { "Record" }).size(13)).padding([8, 14]).style(theme::chip_button(self.kb.recording)).on_press(Message::KbRecord);
+        let input = text_input("e.g. SUPER + F5", keys).on_input(Message::KbInput).on_submit(Message::KbSave).padding([8, 12]).size(theme::ty::SMALL).width(Length::Fill);
+        let record = button(text(if self.kb.recording { "Press the keys… (Esc cancels)" } else { "Record" }).size(theme::ty::SMALL)).padding([8, 14]).style(theme::chip_button(self.kb.recording)).on_press(Message::KbRecord);
         row![input, record].spacing(8).align_y(Alignment::Center).into()
     }
 
@@ -512,25 +512,25 @@ impl App {
         let Some(e) = &self.kb.edit else { return column![].into() };
         let problem = if e.keys.trim().is_empty() { None } else { problem(loaded, &a.id, &e.keys) };
         let ok = !e.keys.trim().is_empty() && problem.is_none() && !self.busy;
-        let save = button(text("Save").size(13)).padding([8, 14]).style(theme::chip_button(false));
+        let save = button(text("Save").size(theme::ty::SMALL)).padding([8, 14]).style(theme::chip_button(false));
         let save = if ok { save.on_press(Message::KbSave) } else { save };
-        let cancel = button(text("Cancel").size(13)).padding([8, 12]).style(theme::ghost).on_press(Message::KbCancel);
+        let cancel = button(text("Cancel").size(theme::ty::SMALL)).padding([8, 12]).style(theme::ghost).on_press(Message::KbCancel);
         let hint = match problem {
-            Some(p) => text(p).size(12).color(AMBER),
-            None => text("Type it (SUPER + F5, CTRL + ALT + G) or press Record. Combinations Hyprland already uses cannot be recorded, because it takes the keys first; type those.").size(12).color(MUTED),
+            Some(p) => text(p).size(theme::ty::SMALL).color(AMBER),
+            None => text("Type it (SUPER + F5, CTRL + ALT + G) or press Record. Combinations Hyprland already uses cannot be recorded, because it takes the keys first; type those.").size(theme::ty::SMALL).color(MUTED),
         };
-        column![text(a.label.clone()).size(14), row![container(self.kb_keys_input(&e.keys, false)).width(Length::Fill), save, cancel].spacing(8).align_y(Alignment::Center), hint].spacing(8).into()
+        column![text(a.label.clone()).size(theme::ty::BODY), row![container(self.kb_keys_input(&e.keys, false)).width(Length::Fill), save, cancel].spacing(8).align_y(Alignment::Center), hint].spacing(8).into()
     }
 
     fn kb_custom_panel(&self, loaded: &Loaded) -> Element<'_, Message> {
         let adding = matches!(&self.kb.edit, Some(e) if matches!(e.target, Target::Custom(_)));
-        let add = button(text("Add a shortcut").size(13)).padding([8, 14]).style(theme::chip_button(false));
+        let add = button(text("Add a shortcut").size(theme::ty::SMALL)).padding([8, 14]).style(theme::chip_button(false));
         let add = if self.busy || adding { add } else { add.on_press(Message::KbAdd) };
         let mut body = column![
             row![
                 column![
-                    text("Your own shortcuts").size(19),
-                    text("Run any command on a key, or take over a shortcut you already have (use Change or Switch off in the list below). Yours load after your Hyprland config, so they win; removing one hands the key back at the next reload.").size(12).color(MUTED),
+                    text("Your own shortcuts").size(theme::ty::HEADING),
+                    text("Run any command on a key, or take over a shortcut you already have (use Change or Switch off in the list below). Yours load after your Hyprland config, so they win; removing one hands the key back at the next reload.").size(theme::ty::SMALL).color(MUTED),
                 ]
                 .spacing(2)
                 .width(Length::Fill),
@@ -545,23 +545,23 @@ impl App {
             body = body.push(self.kb_custom_editor(loaded, e));
         }
         if loaded.config.customs.is_empty() && !adding {
-            body = body.push(text("Nothing here yet.").size(13).color(FAINT));
+            body = body.push(text("Nothing here yet.").size(theme::ty::SMALL).color(FAINT));
         }
         for c in &loaded.config.customs {
             body = body.push(divider());
             let mut info = if c.is_disable() {
                 let was = if c.replaces.is_empty() { c.label.clone() } else { c.replaces.clone() };
-                column![text(format!("Switched off: {was}")).size(14), text("nothing happens on these keys now").size(12).color(MUTED)].spacing(2)
+                column![text(format!("Switched off: {was}")).size(theme::ty::BODY), text("nothing happens on these keys now").size(theme::ty::SMALL).color(MUTED)].spacing(2)
             } else {
-                column![text(c.label.clone()).size(14), text(format!("runs: {}", c.command)).size(12).font(MONO).color(MUTED)].spacing(2)
+                column![text(c.label.clone()).size(theme::ty::BODY), text(format!("runs: {}", c.command)).size(theme::ty::SMALL).font(MONO).color(MUTED)].spacing(2)
             };
             if !c.replaces.is_empty() && !c.is_disable() {
-                info = info.push(text(format!("replaces: {}", c.replaces)).size(12).color(AMBER));
+                info = info.push(text(format!("replaces: {}", c.replaces)).size(theme::ty::SMALL).color(AMBER));
             }
-            let chip = container(text(c.keys.clone()).size(12).font(MONO)).padding([4, 9]).style(theme::chip);
-            let edit = button(text("Edit").size(13)).padding([6, 12]).style(theme::chip_button(false));
+            let chip = container(text(c.keys.clone()).size(theme::ty::SMALL).font(MONO)).padding([4, 9]).style(theme::chip);
+            let edit = button(text("Edit").size(theme::ty::SMALL)).padding([6, 12]).style(theme::chip_button(false));
             let edit = if self.busy || c.is_disable() { edit } else { edit.on_press(Message::KbEditCustom(c.keys.clone())) };
-            let clear = button(text("✕").size(13)).padding([6, 10]).style(theme::ghost);
+            let clear = button(text("✕").size(theme::ty::SMALL)).padding([6, 10]).style(theme::ghost);
             let clear = if self.busy { clear } else { clear.on_press(Message::KbRemoveCustom(c.keys.clone())) };
             let mut r = row![info.width(Length::Fill), chip].spacing(10).align_y(Alignment::Center);
             if !c.is_disable() {
@@ -582,20 +582,20 @@ impl App {
         } else {
             "New shortcut".to_string()
         };
-        let save = button(text("Save").size(13)).padding([8, 14]).style(theme::chip_button(false));
+        let save = button(text("Save").size(theme::ty::SMALL)).padding([8, 14]).style(theme::chip_button(false));
         let save = if ok { save.on_press(Message::KbSave) } else { save };
-        let cancel = button(text("Cancel").size(13)).padding([8, 12]).style(theme::ghost).on_press(Message::KbCancel);
-        let name = text_input("Name (optional)", &e.label).on_input(Message::KbLabel).padding([8, 12]).size(13).width(Length::Fill);
-        let cmd = text_input("Command to run, e.g. app2unit -- firefox", &e.command).on_input(Message::KbCommand).on_submit(Message::KbSave).padding([8, 12]).size(13).width(Length::Fill);
+        let cancel = button(text("Cancel").size(theme::ty::SMALL)).padding([8, 12]).style(theme::ghost).on_press(Message::KbCancel);
+        let name = text_input("Name (optional)", &e.label).on_input(Message::KbLabel).padding([8, 12]).size(theme::ty::SMALL).width(Length::Fill);
+        let cmd = text_input("Command to run, e.g. app2unit -- firefox", &e.command).on_input(Message::KbCommand).on_submit(Message::KbSave).padding([8, 12]).size(theme::ty::SMALL).width(Length::Fill);
         let hint = match problem {
-            Some(p) => text(p).size(12).color(AMBER),
-            None => text("The command runs as you, through a shell, when you press the keys. Type the keys or press Record; combinations Hyprland already uses cannot be recorded because it takes them first.").size(12).color(MUTED),
+            Some(p) => text(p).size(theme::ty::SMALL).color(AMBER),
+            None => text("The command runs as you, through a shell, when you press the keys. Type the keys or press Record; combinations Hyprland already uses cannot be recorded because it takes them first.").size(theme::ty::SMALL).color(MUTED),
         };
         column![
-            text(heading).size(14).color(if e.replaces.is_empty() { TEXT } else { AMBER }),
-            row![text("Keys").size(13).color(MUTED).width(Length::Fixed(70.0)), container(self.kb_keys_input(&e.keys, !e.replaces.is_empty())).width(Length::Fill)].spacing(8).align_y(Alignment::Center),
-            row![text("Command").size(13).color(MUTED).width(Length::Fixed(70.0)), cmd].spacing(8).align_y(Alignment::Center),
-            row![text("Name").size(13).color(MUTED).width(Length::Fixed(70.0)), name, save, cancel].spacing(8).align_y(Alignment::Center),
+            text(heading).size(theme::ty::BODY).color(if e.replaces.is_empty() { TEXT } else { AMBER }),
+            row![text("Keys").size(theme::ty::SMALL).color(MUTED).width(Length::Fixed(70.0)), container(self.kb_keys_input(&e.keys, !e.replaces.is_empty())).width(Length::Fill)].spacing(8).align_y(Alignment::Center),
+            row![text("Command").size(theme::ty::SMALL).color(MUTED).width(Length::Fixed(70.0)), cmd].spacing(8).align_y(Alignment::Center),
+            row![text("Name").size(theme::ty::SMALL).color(MUTED).width(Length::Fixed(70.0)), name, save, cancel].spacing(8).align_y(Alignment::Center),
             hint,
         ]
         .spacing(8)
@@ -605,16 +605,16 @@ impl App {
     fn kb_all_panel(&self, loaded: &Loaded) -> Element<'_, Message> {
         let mut body = column![
             row![
-                column![text("All Hyprland shortcuts").size(19), text("Everything Hyprland has bound right now, and what each one does (hover a line for the technical detail). Yours from this app are marked. Change replaces what a shortcut runs; Switch off removes it.").size(12).color(MUTED)].spacing(2).width(Length::Fill),
-                text_input("Filter…", &self.kb.filter).on_input(Message::KbFilter).padding([8, 12]).size(13).width(Length::Fixed(220.0)),
-                button(text("Refresh").size(13)).padding([8, 14]).style(theme::chip_button(false)).on_press(Message::KbRefresh),
+                column![text("All Hyprland shortcuts").size(theme::ty::HEADING), text("Everything Hyprland has bound right now, and what each one does (hover a line for the technical detail). Yours from this app are marked. Change replaces what a shortcut runs; Switch off removes it.").size(theme::ty::SMALL).color(MUTED)].spacing(2).width(Length::Fill),
+                text_input("Filter…", &self.kb.filter).on_input(Message::KbFilter).padding([8, 12]).size(theme::ty::SMALL).width(Length::Fixed(220.0)),
+                button(text("Refresh").size(theme::ty::SMALL)).padding([8, 14]).style(theme::chip_button(false)).on_press(Message::KbRefresh),
             ]
             .spacing(10)
             .align_y(Alignment::Center),
         ]
         .spacing(10);
         match &loaded.hypr {
-            Err(_) => body = body.push(text("Hyprland is not reachable, so its shortcuts cannot be listed.").size(13).color(FAINT)),
+            Err(_) => body = body.push(text("Hyprland is not reachable, so its shortcuts cannot be listed.").size(theme::ty::SMALL).color(FAINT)),
             Ok(list) => {
                 let f = self.kb.filter.trim().to_ascii_lowercase();
                 let shown: Vec<(usize, &HyprBind, Explained)> = list
@@ -623,27 +623,27 @@ impl App {
                     .map(|(i, b)| (i, b, explain_at(loaded, i, b)))
                     .filter(|(_, b, what)| f.is_empty() || format!("{} {} {}", b.keys_text(), what.plain, what.technical).to_ascii_lowercase().contains(&f))
                     .collect();
-                body = body.push(text(format!("{} of {}", shown.len().min(MAX_ROWS), list.len())).size(12).color(MUTED));
+                body = body.push(text(format!("{} of {}", shown.len().min(MAX_ROWS), list.len())).size(theme::ty::SMALL).color(MUTED));
                 for (i, b, what) in shown.into_iter().take(MAX_ROWS) {
                     let ours = b.is_ours();
                     let color = if ours { AMBER } else { TEXT };
                     let manageable = !ours && keybinds::parse_keys(&b.keys_text()).is_ok() && b.submap.is_empty();
-                    let said: Element<'_, Message> = text(what.plain.clone()).size(13).color(if ours { AMBER } else { TEXT }).into();
+                    let said: Element<'_, Message> = text(what.plain.clone()).size(theme::ty::SMALL).color(if ours { AMBER } else { TEXT }).into();
                     // The technical form (what Hyprland itself reports) is one hover away.
                     let said: Element<'_, Message> = if what.technical != what.plain {
-                        iced::widget::tooltip(said, container(text(what.technical.clone()).size(12).font(MONO)).padding([6, 10]).style(theme::inset), iced::widget::tooltip::Position::Bottom).into()
+                        iced::widget::tooltip(said, container(text(what.technical.clone()).size(theme::ty::SMALL).font(MONO)).padding([6, 10]).style(theme::inset), iced::widget::tooltip::Position::Bottom).into()
                     } else {
                         said
                     };
                     let mut r = row![
-                        text(b.keys_text()).size(12).font(MONO).color(color).width(Length::Fixed(230.0)),
+                        text(b.keys_text()).size(theme::ty::SMALL).font(MONO).color(color).width(Length::Fixed(230.0)),
                         container(said).width(Length::Fill),
                     ]
                     .spacing(12)
                     .align_y(Alignment::Center);
                     if manageable {
-                        let change = button(text("Change").size(12)).padding([3, 9]).style(theme::chip_button(false));
-                        let off = button(text("Switch off").size(12)).padding([3, 9]).style(theme::ghost);
+                        let change = button(text("Change").size(theme::ty::SMALL)).padding([3, 9]).style(theme::chip_button(false));
+                        let off = button(text("Switch off").size(theme::ty::SMALL)).padding([3, 9]).style(theme::ghost);
                         r = r.push(if self.busy { change } else { change.on_press(Message::KbChange(i)) });
                         r = r.push(if self.busy { off } else { off.on_press(Message::KbDisable(i)) });
                     }

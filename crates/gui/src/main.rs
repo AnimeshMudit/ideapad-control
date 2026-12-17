@@ -7,6 +7,7 @@
 //! Developer flags (not needed for normal use):
 //!   --session-bus            talk to a dev daemon on the session bus
 //!   --page <controls|metrics|sensors|shortcuts|laptop>   open on that page
+//!   --scale <0.4..3>         draw at this scale (developer: simulate a narrower or wider window)
 //!   --window <seconds>       open the history charts on this window (900, 3600, 21600 or 86400)
 //!   IDEAPAD_PERF=1 (environment)  print update/view/chart-paint timings every ~2 s
 //!   --screenshot <file>      after ~4 s scroll through the page and write this window's own pixels as
@@ -56,11 +57,15 @@ fn main() -> iced::Result {
     };
     let window = value_of("--window").and_then(|v| v.parse::<u64>().ok()).filter(|s| WINDOWS.iter().any(|w| w.1 == *s)).unwrap_or(3600);
     let shot = value_of("--screenshot").map(PathBuf::from);
+    // Developer option: draw everything at this scale, which narrows (above 1) or widens (below 1)
+    // the layout the window sees, to check how pages behave at other widths without resizing it.
+    let scale = value_of("--scale").and_then(|v| v.parse::<f32>().ok()).filter(|s| (0.4..=3.0).contains(s)).unwrap_or(1.0);
 
     iced::application(move || App::new(session, page, window, shot.clone()), App::update, App::view)
         .title("IdeaPad Control")
         .subscription(App::subscription)
         .theme(|_: &App| theme::app())
+        .scale_factor(move |_: &App| scale)
         .window(window::Settings { size: Size::new(1240.0, 820.0), min_size: Some(Size::new(1000.0, 640.0)), ..Default::default() })
         .run()
 }
@@ -76,6 +81,64 @@ enum Page {
 
 const PAGES: [(Page, &str); 5] =
     [(Page::Controls, "Controls"), (Page::Metrics, "Metrics"), (Page::Sensors, "Sensors"), (Page::Shortcuts, "Shortcuts"), (Page::Laptop, "This laptop")];
+
+/// How much room a page has (logical pixels) and the layout choices that follow from it.
+///
+/// Hyprland users tile windows, so a half-screen width of about 740 px is normal, not an edge case.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Layout {
+    width: f32,
+}
+
+impl Layout {
+    /// Padding left and right of every page body.
+    const PAGE_PAD: f32 = 48.0;
+    /// Padding inside a panel (both sides).
+    const PANEL_PAD: f32 = 40.0;
+    const GAP: f32 = 16.0;
+    /// Below this the top bar needs two rows.
+    const TOP_BAR_ONE_ROW: f32 = 680.0;
+
+    /// Side by side only when both columns have room; otherwise one column, top to bottom.
+    fn two_columns(self) -> bool {
+        self.width >= 1100.0
+    }
+
+    /// Width inside a panel of the main (left, wider) column.
+    fn main_inner(self) -> f32 {
+        let avail = self.width - Self::PAGE_PAD;
+        if self.two_columns() { (avail - Self::GAP) * 5.0 / 8.0 - Self::PANEL_PAD } else { avail - Self::PANEL_PAD }
+    }
+
+    /// A heading puts its control under the title when there is not room beside it.
+    fn stack_heads(self) -> bool {
+        self.main_inner() < 560.0
+    }
+
+    /// Rows of small tiles (three across) become a column when they would be squeezed.
+    fn stack_tiles(self) -> bool {
+        self.main_inner() < 480.0
+    }
+
+    /// How many of the five metric cards fit on a row.
+    fn cards_per_row(self) -> usize {
+        match self.width {
+            w if w >= 1000.0 => 5,
+            w if w >= 640.0 => 3,
+            _ => 2,
+        }
+    }
+
+    /// A panel heading: title and hint on the left, a control on the right (or under, if cramped).
+    fn head<'a>(self, title: &'a str, hint: &'a str, right: Element<'a, Message>) -> Element<'a, Message> {
+        let words = column![text(title).size(theme::ty::HEADING), text(hint).size(theme::ty::SMALL).color(MUTED)].spacing(4);
+        if self.stack_heads() {
+            column![words, right].spacing(12).into()
+        } else {
+            row![words.width(Length::Fill), right].spacing(16).align_y(Alignment::Center).into()
+        }
+    }
+}
 
 /// Readings pinned on first launch, for this machine's battery name (a pin is only shown if the
 /// machine has that reading).
@@ -807,9 +870,13 @@ impl App {
     }
 
     fn view_inner(&self) -> Element<'_, Message> {
+        responsive(move |size| self.view_at(Layout { width: size.width })).into()
+    }
+
+    fn view_at(&self, lay: Layout) -> Element<'_, Message> {
         let content: Element<'_, Message> = match self.page {
-            Page::Controls => self.controls_page(),
-            Page::Metrics => self.metrics_page(),
+            Page::Controls => self.controls_page(lay),
+            Page::Metrics => self.metrics_page(lay),
             Page::Sensors => self.sensors_page(),
             Page::Shortcuts => self.shortcuts_page(),
             Page::Laptop => self.laptop_page(),
@@ -820,7 +887,7 @@ impl App {
         let veil = container(space::vertical()).width(Length::Fill).height(Length::Fill).style(theme::veil(1.0 - t));
         let body = stack![body, veil].width(Length::Fill).height(Length::Fill);
         column![
-            container(responsive(move |size| self.top_bar(size.width))).height(Length::Fixed(60.0)),
+            container(self.top_bar(lay.width)).height(if lay.width < Layout::TOP_BAR_ONE_ROW { Length::Shrink } else { Length::Fixed(60.0) }),
             container(space::vertical()).width(Length::Fill).height(1).style(theme::line), body].into()
     }
 
@@ -837,14 +904,14 @@ impl App {
             left = left.push(text("IdeaPad Control").size(21).wrapping(Wrapping::None));
         }
         if width >= 1050.0 {
-            left = left.push(container(text(product).size(12).font(MONO).color(MUTED).wrapping(Wrapping::None)).padding([4, 9]).style(theme::chip));
+            left = left.push(container(text(product).size(theme::ty::SMALL).font(MONO).color(MUTED).wrapping(Wrapping::None)).padding([4, 9]).style(theme::chip));
         }
 
         let tabs: Vec<Element<'_, Message>> = PAGES
             .iter()
             .map(|(page, name)| {
                 let selected = self.page == *page;
-                let b = button(text(*name).size(14).wrapping(Wrapping::None)).padding([7, if narrow { 11 } else { 16 }]).style(theme::nav_glow(self.glow("page", name, selected)));
+                let b = button(text(*name).size(theme::ty::BODY).wrapping(Wrapping::None)).padding([7, if narrow { 11 } else { 16 }]).style(theme::nav_glow(self.glow("page", name, selected)));
                 if selected { b } else { b.on_press(Message::Page(*page)) }.into()
             })
             .collect();
@@ -852,18 +919,18 @@ impl App {
 
         let fmt = |v: Option<f64>, unit: &str| v.map_or("n/a".to_string(), |v| format!("{v:.0} {unit}"));
         let mut quick = row![
-            text(fmt(self.float(self.roles().cpu_temp_label()), "°C")).size(13).font(MONO).color(MUTED),
-            text("|").size(13).color(FAINT),
-            text(fmt(self.float(&self.roles().battery_label("charge")), "%")).size(13).font(MONO).color(MUTED),
+            text(fmt(self.float(self.roles().cpu_temp_label()), "°C")).size(theme::ty::SMALL).font(MONO).color(MUTED),
+            text("|").size(theme::ty::SMALL).color(FAINT),
+            text(fmt(self.float(&self.roles().battery_label("charge")), "%")).size(theme::ty::SMALL).font(MONO).color(MUTED),
         ]
         .spacing(8);
         if let Some(left) = self.time_left() {
-            quick = quick.push(text("|").size(13).color(FAINT)).push(text(format!("{left} left")).size(13).font(MONO).color(GREEN));
+            quick = quick.push(text("|").size(theme::ty::SMALL).color(FAINT)).push(text(format!("{left} left")).size(theme::ty::SMALL).font(MONO).color(GREEN));
         }
         let daemon = if self.client.is_some() {
-            container(text(if narrow { "● Connected" } else { "● Daemon connected" }).size(12).color(GREEN).wrapping(Wrapping::None)).padding([5, 12]).style(theme::pill_ok)
+            container(text(if narrow { "● Connected" } else { "● Daemon connected" }).size(theme::ty::SMALL).color(GREEN).wrapping(Wrapping::None)).padding([5, 12]).style(theme::pill_ok)
         } else {
-            container(text(if narrow { "○ No daemon" } else { "○ Daemon not running (read-only)" }).size(12).color(PEACH).wrapping(Wrapping::None)).padding([5, 12]).style(theme::pill_warn)
+            container(text(if narrow { "○ No daemon" } else { "○ Daemon not running (read-only)" }).size(theme::ty::SMALL).color(PEACH).wrapping(Wrapping::None)).padding([5, 12]).style(theme::pill_warn)
         };
         let right = if width >= 840.0 {
             row![quick, daemon].spacing(16).align_y(Alignment::Center)
@@ -871,6 +938,18 @@ impl App {
             row![daemon].align_y(Alignment::Center)
         };
 
+        // Too narrow for logo, five tabs and status on one line: logo and status on top, tabs below.
+        if width < Layout::TOP_BAR_ONE_ROW {
+            return container(
+                column![
+                    row![container(left).width(Length::Fill), container(right).align_x(Alignment::End)].align_y(Alignment::Center),
+                    container(nav).center_x(Length::Fill),
+                ]
+                .spacing(8),
+            )
+            .padding([10, 16])
+            .into();
+        }
         container(
             row![
                 container(left).width(Length::Fill),
@@ -885,7 +964,7 @@ impl App {
 
     // ----------------------------------------------------------- controls
 
-    fn controls_page(&self) -> Element<'_, Message> {
+    fn controls_page(&self, lay: Layout) -> Element<'_, Message> {
         let active = match self.control("profile").map(|c| c.3.as_str()) {
             Some("power-saver") => "Power saver",
             Some("balanced") => "Balanced",
@@ -894,12 +973,12 @@ impl App {
         };
         let title = row![
             column![
-                text("Hardware controls").size(30),
-                text("Manage power limits, battery charging thresholds, CPU boost, and keyboard behavior.").size(13).color(MUTED),
+                text("Hardware controls").size(theme::ty::TITLE),
+                text("Manage power limits, battery charging thresholds, CPU boost, and keyboard behavior.").size(theme::ty::SMALL).color(MUTED),
             ]
             .spacing(4)
             .width(Length::Fill),
-            container(row![text("Active profile: ").size(12).font(MONO).color(MUTED), text(active).size(12).font(MONO).color(AMBER)])
+            container(row![text("Active profile: ").size(theme::ty::SMALL).font(MONO).color(MUTED), text(active).size(theme::ty::SMALL).font(MONO).color(AMBER)])
                 .padding([6, 11])
                 .style(theme::chip),
         ]
@@ -907,23 +986,19 @@ impl App {
 
         let power = panel(
             column![
-                head(
+                lay.head(
                     "Power profile",
                     "Applies to CPU and platform power limits through the system power profile service.",
                     self.segmented("profile", &[("Power saver", "power-saver"), ("Balanced", "balanced"), ("Performance", "performance")]),
                 ),
                 divider(),
                 {
-                    let mut tiles = row![
-                        info_tile("Governor", self.text_of("Governor")),
-                        info_tile("Energy preference", self.text_of("Energy preference")),
-                    ]
-                    .spacing(10);
+                    let mut tiles: Vec<Element<'_, Message>> = vec![info_tile("Governor", self.text_of("Governor")), info_tile("Energy preference", self.text_of("Energy preference"))];
                     // AMD platforms report a power-management target; others have no such reading.
                     if self.reading("amd-pmf profile").is_some() {
-                        tiles = tiles.push(info_tile("Platform target", self.text_of("amd-pmf profile")));
+                        tiles.push(info_tile("Platform target", self.text_of("amd-pmf profile")));
                     }
-                    tiles
+                    if lay.stack_tiles() { column(tiles).spacing(10).into() } else { Element::from(row(tiles).spacing(10)) }
                 },
             ]
             .spacing(14),
@@ -931,7 +1006,7 @@ impl App {
 
         let battery = panel(
             column![
-                head(
+                lay.head(
                     "Battery & charging",
                     "Long life trades some runtime for a longer battery lifespan.",
                     self.segmented("charge-type", &[("Fast", "fast"), ("Standard", "standard"), ("Long life", "long-life")]),
@@ -944,14 +1019,14 @@ impl App {
 
         let cpu = panel(
             column![
-                head("CPU, keyboard & ports", "Processor boost clocks, keyboard, function keys and USB power.", space::horizontal().into()),
+                lay.head("CPU, keyboard & ports", "Processor boost clocks, keyboard, function keys and USB power.", space::horizontal().into()),
                 divider(),
                 self.switch("cpu-boost", "CPU boost clocks", "Boost off runs cooler with longer battery life, at a lower peak frequency."),
                 divider(),
                 row![
                     column![
-                        text("Keyboard backlight").size(15),
-                        text("Not remembered across reboots (the Fn key also controls it).").size(12).color(MUTED),
+                        text("Keyboard backlight").size(theme::ty::LABEL),
+                        text("Not remembered across reboots (the Fn key also controls it).").size(theme::ty::SMALL).color(MUTED),
                     ]
                     .spacing(3)
                     .width(Length::Fill),
@@ -966,12 +1041,13 @@ impl App {
             .spacing(14),
         );
 
-        let left = column![power, battery, cpu].spacing(16).width(Length::FillPortion(5));
-        let right = column![self.presets_panel(), self.auto_panel(), self.snapshot_panel()].spacing(16).width(Length::FillPortion(3));
+        let left = column![power, battery, cpu].spacing(16).width(if lay.two_columns() { Length::FillPortion(5) } else { Length::Fill });
+        let right = column![self.presets_panel(), self.auto_panel(lay), self.snapshot_panel()].spacing(16).width(if lay.two_columns() { Length::FillPortion(3) } else { Length::Fill });
 
         let fade = self.status_anim.interpolate_with(|v| v, self.now);
-        let status = text(if self.status.is_empty() { " ".to_string() } else { self.status.clone() }).size(13).color(Color { a: MUTED.a * fade, ..MUTED });
-        column![title, row![left, right].spacing(16), status].spacing(18).into()
+        let status = text(if self.status.is_empty() { " ".to_string() } else { self.status.clone() }).size(theme::ty::SMALL).color(Color { a: MUTED.a * fade, ..MUTED });
+        let body: Element<'_, Message> = if lay.two_columns() { row![left, right].spacing(16).into() } else { column![left, right].spacing(16).into() };
+        column![title, body, status].spacing(18).into()
     }
 
     fn presets_panel(&self) -> Element<'_, Message> {
@@ -980,7 +1056,7 @@ impl App {
             .presets
             .iter()
             .map(|(name, builtin, steps)| {
-                let b = button(column![text(name.as_str()).size(15), text(presets::describe(steps)).size(12).color(MUTED)].spacing(3).width(Length::Fill))
+                let b = button(column![text(name.as_str()).size(theme::ty::LABEL), text(presets::describe(steps)).size(theme::ty::SMALL).color(MUTED)].spacing(3).width(Length::Fill))
                     .width(Length::Fill)
                     .padding([12, 14])
                     .style(theme::card_button);
@@ -988,36 +1064,36 @@ impl App {
                 if *builtin {
                     return apply;
                 }
-                let del = button(text("✕").size(13)).padding([8, 10]).style(theme::ghost);
+                let del = button(text("✕").size(theme::ty::SMALL)).padding([8, 10]).style(theme::ghost);
                 let del = if ready { del.on_press(Message::PresetDelete(name.clone())) } else { del };
                 row![apply, del].spacing(6).align_y(Alignment::Center).into()
             })
             .collect();
         let name_ok = !self.preset_input.trim().is_empty();
-        let save = button(text("Save current").size(13)).padding([8, 14]).style(theme::chip_button(false));
+        let save = button(text("Save current").size(theme::ty::SMALL)).padding([8, 14]).style(theme::chip_button(false));
         let save = if ready && name_ok { save.on_press(Message::PresetSave) } else { save };
-        let mut input = text_input("Preset name", &self.preset_input).padding([8, 12]).size(13).width(Length::Fill);
+        let mut input = text_input("Preset name", &self.preset_input).padding([8, 12]).size(theme::ty::SMALL).width(Length::Fill);
         if ready {
             input = input.on_input(Message::PresetName).on_submit(Message::PresetSave);
         }
         panel(
             column![
-                text("Quick presets").size(19),
-                text("Apply coordinated power, boost, and battery rules in one click. Settings this laptop lacks are skipped.").size(12).color(MUTED),
+                text("Quick presets").size(theme::ty::HEADING),
+                text("Apply coordinated power, boost, and battery rules in one click. Settings this laptop lacks are skipped.").size(theme::ty::SMALL).color(MUTED),
                 column(cards).spacing(10),
                 divider(),
-                text("Save the current settings as your own preset. Using an existing name of yours replaces it; the built-in ones stay as they are.").size(12).color(MUTED),
+                text("Save the current settings as your own preset. Using an existing name of yours replaces it; the built-in ones stay as they are.").size(theme::ty::SMALL).color(MUTED),
                 row![input, save].spacing(8).align_y(Alignment::Center),
             ]
             .spacing(10),
         )
     }
 
-    fn auto_panel(&self) -> Element<'_, Message> {
+    fn auto_panel(&self, lay: Layout) -> Element<'_, Message> {
         let (enabled, plugged, active) = self.auto.unwrap_or((false, false, false));
         let can = self.client.is_some() && !self.busy && self.auto.is_some();
         if self.auto.is_none() {
-            return panel(head("Auto power mode", "Needs the daemon (reinstall it if this stays unavailable).", text("Not available").size(13).color(FAINT).into()));
+            return panel(lay.head("Auto power mode", "Needs the daemon (reinstall it if this stays unavailable).", text("Not available").size(theme::ty::SMALL).color(FAINT).into()));
         }
         let switch = self.switch_widget("auto-power", enabled, can, Message::AutoToggle(!enabled));
         let mut state = if active {
@@ -1028,7 +1104,7 @@ impl App {
             "Off"
         };
         let mut body = column![
-            head("Auto power mode", "Plug in for maximum performance. Unplug and your settings come back as they were.", switch),
+            lay.head("Auto power mode", "Plug in for maximum performance. Unplug and your settings come back as they were.", switch),
             divider(),
         ]
         .spacing(14);
@@ -1042,7 +1118,7 @@ impl App {
                 .iter()
                 .map(|l| {
                     let selected = level == *l;
-                    let b = button(text(format!("{l}%")).size(13))
+                    let b = button(text(format!("{l}%")).size(theme::ty::SMALL))
                         .padding([7, 14])
                         .style(theme::segment_glow(self.glow("saver", &l.to_string(), selected)));
                     if can_saver && !selected { b.on_press(Message::SaverSet(saver_on, *l)) } else { b }.into()
@@ -1051,8 +1127,8 @@ impl App {
             body = body.push(
                 row![
                     column![
-                        text("Battery saver").size(15),
-                        text("On battery, at this charge: Power saver with boost off. Plug in and it lifts.").size(12).color(MUTED),
+                        text("Battery saver").size(theme::ty::LABEL),
+                        text("On battery, at this charge: Power saver with boost off. Plug in and it lifts.").size(theme::ty::SMALL).color(MUTED),
                     ]
                     .spacing(3)
                     .width(Length::Fill),
@@ -1071,7 +1147,7 @@ impl App {
             ]
             .spacing(10),
         );
-        body = body.push(text("On plug-in: Performance profile, CPU boost on, Fast charging. Conservation mode is never changed.").size(12).color(MUTED));
+        body = body.push(text("On plug-in: Performance profile, CPU boost on, Fast charging. Conservation mode is never changed.").size(theme::ty::SMALL).color(MUTED));
         panel(body)
     }
 
@@ -1098,14 +1174,14 @@ impl App {
         panel(
             column![
                 row![
-                    text("Live snapshot").size(19),
+                    text("Live snapshot").size(theme::ty::HEADING),
                     space::horizontal(),
-                    button(text("View history").size(12).color(AMBER)).padding([3, 6]).style(theme::ghost).on_press(Message::Page(Page::Metrics)),
+                    button(text("View history").size(theme::ty::SMALL).color(AMBER)).padding([3, 6]).style(theme::ghost).on_press(Message::Page(Page::Metrics)),
                 ]
                 .align_y(Alignment::Center),
                 tiles,
                 container(space::vertical()).width(Length::Fill).height(1).style(theme::line),
-                row![text("Battery draw").size(12).font(MONO).color(MUTED), space::horizontal(), text(draw).size(12).font(MONO)],
+                row![text("Battery draw").size(theme::ty::SMALL).font(MONO).color(MUTED), space::horizontal(), text(draw).size(theme::ty::SMALL).font(MONO)],
             ]
             .spacing(12),
         )
@@ -1119,7 +1195,7 @@ impl App {
     /// A row of mutually exclusive options.
     fn segmented(&self, id: &'static str, options: &[(&'static str, &'static str)]) -> Element<'_, Message> {
         if !self.available(id) {
-            return text(self.unavailable()).size(13).color(FAINT).into();
+            return text(self.unavailable()).size(theme::ty::SMALL).color(FAINT).into();
         }
         let current = self.control(id).map(|c| c.3.as_str()).unwrap_or("");
         let enabled = self.can_act(id);
@@ -1127,7 +1203,7 @@ impl App {
             .iter()
             .map(|(label, value)| {
                 let selected = current == *value;
-                let b = button(text(*label).size(13)).padding([7, 14]).style(theme::segment_glow(self.glow(id, value, selected)));
+                let b = button(text(*label).size(theme::ty::SMALL)).padding([7, 14]).style(theme::segment_glow(self.glow(id, value, selected)));
                 // Pressing the option that is already active would be a no-op.
                 if enabled && !selected { b.on_press(Message::Set(id, value)) } else { b }.into()
             })
@@ -1137,9 +1213,9 @@ impl App {
 
     /// A titled on/off setting with a switch.
     fn switch(&self, id: &'static str, name: &'static str, hint: &'static str) -> Element<'_, Message> {
-        let labels = column![text(name).size(15), text(hint).size(12).color(MUTED)].spacing(3).width(Length::Fill);
+        let labels = column![text(name).size(theme::ty::LABEL), text(hint).size(theme::ty::SMALL).color(MUTED)].spacing(3).width(Length::Fill);
         let Some(c) = self.control(id).filter(|c| c.4) else {
-            return row![labels, text(self.unavailable()).size(13).color(FAINT)].align_y(Alignment::Center).into();
+            return row![labels, text(self.unavailable()).size(theme::ty::SMALL).color(FAINT)].align_y(Alignment::Center).into();
         };
         let on = c.3 == "on";
         row![labels, self.switch_control(id, on)].spacing(16).align_y(Alignment::Center).into()
@@ -1167,13 +1243,13 @@ impl App {
 
     fn laptop_page(&self) -> Element<'_, Message> {
         let title = column![
-            text("This laptop").size(30),
-            text("What this machine is, and which controls it supports. Serial numbers are never shown.").size(13).color(MUTED),
+            text("This laptop").size(theme::ty::TITLE),
+            text("What this machine is, and which controls it supports. Serial numbers are never shown.").size(theme::ty::SMALL).color(MUTED),
         ]
         .spacing(4);
 
         let group = |name: &'static str| -> Element<'_, Message> {
-            let mut rows = column![text(name).size(19)].spacing(12);
+            let mut rows = column![text(name).size(theme::ty::HEADING)].spacing(12);
             for r in self.info.iter().filter(|r| r.group == name) {
                 rows = rows.push(summary_row(r.label, r.value.clone(), TEXT));
             }
@@ -1181,12 +1257,12 @@ impl App {
         };
 
         let mut controls = column![
-            text("Supported controls").size(19),
-            text("A control is offered only if this laptop's kernel exposes it.").size(12).color(MUTED),
+            text("Supported controls").size(theme::ty::HEADING),
+            text("A control is offered only if this laptop's kernel exposes it.").size(theme::ty::SMALL).color(MUTED),
         ]
         .spacing(12);
         if self.controls.is_empty() {
-            controls = controls.push(text("Start the daemon to see this list.").size(13).color(FAINT));
+            controls = controls.push(text("Start the daemon to see this list.").size(theme::ty::SMALL).color(FAINT));
         }
         for c in &self.controls {
             let (word, color) = if c.4 { ("available", GREEN) } else { ("not exposed", FAINT) };
@@ -1209,7 +1285,7 @@ impl App {
         let to = self.chart_to;
         let from = to - self.window as f64;
         let legend: Vec<Element<'_, Message>> =
-            series.iter().map(|s| text(format!("{} ({unit})", s.name)).size(12).font(MONO).color(s.color).into()).collect();
+            series.iter().map(|s| text(format!("{} ({unit})", s.name)).size(theme::ty::SMALL).font(MONO).color(s.color).into()).collect();
         let plot = canvas(Chart { cache: &self.caches[slot], series, x_from: from, x_to: to, x_left_label: chart::span_label(self.window), y })
             .width(Length::Fill)
             .height(Length::Fixed(height));
@@ -1222,7 +1298,7 @@ impl App {
         )
     }
 
-    fn metrics_page(&self) -> Element<'_, Message> {
+    fn metrics_page(&self, lay: Layout) -> Element<'_, Message> {
         let fmt = |v: Option<f64>, unit: &str, prec: usize| v.map_or("n/a".to_string(), |v| format!("{v:.prec$} {unit}"));
         let batt_sub = {
             let s = self.text_of(&self.roles().battery_label("status"));
@@ -1237,27 +1313,43 @@ impl App {
             self.float(&self.roles().battery_label("design capacity")).unwrap_or(f64::NAN),
             self.float(&self.roles().battery_label("cycles")).map_or("?".to_string(), |c| format!("{c:.0}")),
         );
-        let cards = row![
+        let cards: Vec<Element<'_, Message>> = vec![
             metric_card("CPU", fmt(self.float(self.roles().cpu_temp_label()), "°C", 0), "Package temperature".into(), MUTED, PEACH),
             metric_card("GPU", fmt(self.float(self.roles().gpu_temp_label()), "°C", 0), "Graphics".into(), MUTED, BLUE),
             metric_card("GPU power", fmt(self.float(self.roles().gpu_power_label()), "W", 1), "Package draw".into(), MUTED, BLUE),
             metric_card("Battery", fmt(self.float(&self.roles().battery_label("charge")), "%", 0), batt_sub, GREEN, GREEN),
-            metric_card("Battery health", fmt(self.float(&self.roles().battery_label("health")), "%", 0), health_sub, MUTED, GREEN),
-        ]
-        .spacing(12);
+            metric_card("Health", fmt(self.float(&self.roles().battery_label("health")), "%", 0), health_sub, MUTED, GREEN),
+        ];
+        // As many cards per row as fit; a short last row is padded so the cards keep one width.
+        let per_row = lay.cards_per_row();
+        let mut cards_rows = column![].spacing(12);
+        let mut cards = cards.into_iter().peekable();
+        while cards.peek().is_some() {
+            let mut r = row![].spacing(12);
+            let mut n = 0;
+            for c in cards.by_ref().take(per_row) {
+                r = r.push(c);
+                n += 1;
+            }
+            for _ in n..per_row {
+                r = r.push(space::horizontal().width(Length::Fill));
+            }
+            cards_rows = cards_rows.push(r);
+        }
+        let cards = cards_rows;
 
         let picker: Vec<Element<'_, Message>> = WINDOWS
             .iter()
             .map(|(label, secs)| {
                 let selected = self.window == *secs;
-                let b = button(text(*label).size(13)).padding([7, 14]).style(theme::segment_glow(self.glow("window", label, selected)));
+                let b = button(text(*label).size(theme::ty::SMALL)).padding([7, 14]).style(theme::segment_glow(self.glow("window", label, selected)));
                 if selected { b } else { b.on_press(Message::Window(*secs)) }.into()
             })
             .collect();
         let history_head = row![
             column![
                 text("Daemon history").size(21),
-                text("Recorded in the background even while this window is closed. Gaps indicate sleep.").size(12).color(MUTED),
+                text("Recorded in the background even while this window is closed. Gaps indicate sleep.").size(theme::ty::SMALL).color(MUTED),
             ]
             .spacing(3)
             .width(Length::Fill),
@@ -1266,9 +1358,9 @@ impl App {
         .align_y(Alignment::Center);
 
         let history: Element<'_, Message> = if self.client.is_none() {
-            panel(text("History is recorded by the daemon, which is not running.").size(14))
+            panel(text("History is recorded by the daemon, which is not running.").size(theme::ty::BODY))
         } else if self.samples.is_empty() {
-            panel(text("Waiting for the first samples (one is recorded every 10 seconds).").size(14))
+            panel(text("Waiting for the first samples (one is recorded every 10 seconds).").size(theme::ty::BODY))
         } else {
             let temp = self.chart_card(
                 0,
@@ -1333,14 +1425,14 @@ impl App {
         let title = text("Energy and usage").size(17);
         let hint = "Recorded by the daemon every few seconds, kept for 35 days. Energy used is only counted on battery, where the draw is measured.";
         if self.client.is_none() {
-            return panel(column![title, text(hint).size(12).color(MUTED), text("Usage is recorded by the daemon, which is not running.").size(14)].spacing(8));
+            return panel(column![title, text(hint).size(theme::ty::SMALL).color(MUTED), text("Usage is recorded by the daemon, which is not running.").size(theme::ty::BODY)].spacing(8));
         }
         if self.usage.is_empty() {
-            return panel(column![title, text(hint).size(12).color(MUTED), text("Nothing recorded yet. Usage appears after a few minutes.").size(14)].spacing(8));
+            return panel(column![title, text(hint).size(theme::ty::SMALL).color(MUTED), text("Nothing recorded yet. Usage appears after a few minutes.").size(theme::ty::BODY)].spacing(8));
         }
         let now = unix_now() as u64;
         let h = insights::HOUR;
-        let cell = |s: String, color: Color, w: f32| text(s).size(13).font(MONO).color(color).width(Length::Fixed(w));
+        let cell = |s: String, color: Color, w: f32| text(s).size(theme::ty::SMALL).font(MONO).color(color).width(Length::Fixed(w));
         let head = row![
             cell(String::new(), MUTED, 110.0),
             cell("On battery".into(), MUTED, 100.0),
@@ -1362,10 +1454,10 @@ impl App {
         for (label, secs) in [("Last 24 h", 24 * h), ("Last 7 days", 7 * 24 * h), ("Last 30 days", 30 * 24 * h)] {
             table = table.push(divider()).push(line(label.to_string(), &insights::totals(&self.usage, now, secs)));
         }
-        let mut profiles = column![text("By power profile, last 7 days").size(13).color(MUTED)].spacing(8);
+        let mut profiles = column![text("By power profile, last 7 days").size(theme::ty::SMALL).color(MUTED)].spacing(8);
         let by = insights::by_profile(&self.usage, now, 7 * 24 * h);
         if by.is_empty() {
-            profiles = profiles.push(text("n/a").size(13).font(MONO).color(FAINT));
+            profiles = profiles.push(text("n/a").size(theme::ty::SMALL).font(MONO).color(FAINT));
         }
         for (name, t) in &by {
             profiles = profiles.push(divider()).push(line(name.replace('-', " "), t));
@@ -1380,9 +1472,9 @@ impl App {
                 let height = (*wh / max * 90.0).max(if *wh > 0.0 { 3.0 } else { 0.0 }) as f32;
                 let label = if i == 6 { "now".to_string() } else { format!("−{}d", 6 - i) };
                 column![
-                    text(format!("{wh:.0}")).size(11).font(MONO).color(MUTED),
+                    text(format!("{wh:.0}")).size(theme::ty::CAPTION).font(MONO).color(MUTED),
                     container(space::vertical()).width(Length::Fixed(40.0)).height(Length::Fixed(height)).style(theme::bar_fill),
-                    text(label).size(11).font(MONO).color(FAINT),
+                    text(label).size(theme::ty::CAPTION).font(MONO).color(FAINT),
                 ]
                 .spacing(4)
                 .width(Length::Fill)
@@ -1391,7 +1483,7 @@ impl App {
             })
             .collect();
         let chart = column![
-            text("Energy used on battery per day, Wh (each bar is a rolling 24 hours, the last one ending now)").size(13).color(MUTED),
+            text("Energy used on battery per day, Wh (each bar is a rolling 24 hours, the last one ending now)").size(theme::ty::SMALL).color(MUTED),
             container(row(bars).spacing(10).align_y(Alignment::End)).padding([10, 16]).width(Length::Fill).style(theme::inset),
         ]
         .spacing(8);
@@ -1402,11 +1494,11 @@ impl App {
         panel(
             column![
                 title,
-                text(hint).size(12).color(MUTED),
+                text(hint).size(theme::ty::SMALL).color(MUTED),
                 table,
                 profiles,
                 chart,
-                text(format!("{left} Export everything with: ideapad-control insights --csv")).size(12).color(FAINT),
+                text(format!("{left} Export everything with: ideapad-control insights --csv")).size(theme::ty::SMALL).color(FAINT),
             ]
             .spacing(14),
         )
@@ -1416,12 +1508,12 @@ impl App {
         let hint = "Full capacity compared with the capacity the battery was designed for.";
         let Some(last) = self.health.last() else {
             let msg = if self.client.is_none() { "Battery wear is tracked by the daemon, which is not running." } else { "No battery wear recorded yet." };
-            return panel(column![text("Battery health over time").size(17), text(hint).size(12).color(MUTED), text(msg).size(14)].spacing(8));
+            return panel(column![text("Battery health over time").size(17), text(hint).size(theme::ty::SMALL).color(MUTED), text(msg).size(theme::ty::BODY)].spacing(8));
         };
         let pct = if last.2 > 0.0 { last.1 * 100.0 / last.2 } else { f64::NAN };
         let cycles = if last.3 >= 0 { last.3.to_string() } else { "unknown".into() };
         let summary =
-            text(format!("Now: {pct:.1}% of design capacity ({:.1} Wh of {:.1} Wh), {cycles} charge cycles.", last.1, last.2)).size(14);
+            text(format!("Now: {pct:.1}% of design capacity ({:.1} Wh of {:.1} Wh), {cycles} charge cycles.", last.1, last.2)).size(theme::ty::BODY);
         let points: Vec<(f64, f64)> =
             self.health.iter().map(|h| (h.0 as f64, if h.2 > 0.0 { h.1 * 100.0 / h.2 } else { f64::NAN })).collect();
         let first_ts = self.health.first().map(|h| h.0).unwrap_or(0);
@@ -1443,10 +1535,10 @@ impl App {
         panel(
             column![
                 text("Battery health over time").size(17),
-                text(hint).size(12).color(MUTED),
+                text(hint).size(theme::ty::SMALL).color(MUTED),
                 summary,
                 container(plot).padding([8, 6]).style(theme::inset),
-                text(note).size(12).color(FAINT),
+                text(note).size(theme::ty::SMALL).color(FAINT),
             ]
             .spacing(10),
         )
@@ -1462,13 +1554,13 @@ impl App {
     fn sensors_page(&self) -> Element<'_, Message> {
         let head = row![
             column![
-                text("All sensor readings").size(30),
-                text("Refreshed every 2 seconds directly from sysfs and ACPI. Click a reading to pin or unpin it.").size(13).color(MUTED),
+                text("All sensor readings").size(theme::ty::TITLE),
+                text("Refreshed every 2 seconds directly from sysfs and ACPI. Click a reading to pin or unpin it.").size(theme::ty::SMALL).color(MUTED),
             ]
             .spacing(4)
             .width(Length::Fill),
-            text_input("Filter sensors…", &self.filter).on_input(Message::Filter).padding([8, 12]).size(13).width(Length::Fixed(230.0)),
-            button(text(if self.copied > 0 { "Copied ✓" } else { "Copy snapshot" }).size(13))
+            text_input("Filter sensors…", &self.filter).on_input(Message::Filter).padding([8, 12]).size(theme::ty::SMALL).width(Length::Fixed(230.0)),
+            button(text(if self.copied > 0 { "Copied ✓" } else { "Copy snapshot" }).size(theme::ty::SMALL))
                 .padding([8, 14])
                 .style(theme::card_button)
                 .on_press(Message::Copy),
@@ -1484,8 +1576,8 @@ impl App {
             .map(|r| {
                 button(
                     column![
-                        row![text(r.label.clone()).size(11).color(MUTED), space::horizontal(), text("◆").size(10).color(AMBER)],
-                        text(fmt_value(&r.value)).size(15).font(MONO).color(value_color(&r.value)),
+                        row![text(r.label.clone()).size(theme::ty::CAPTION).color(MUTED), space::horizontal(), text("◆").size(10).color(AMBER)],
+                        text(fmt_value(&r.value)).size(theme::ty::LABEL).font(MONO).color(value_color(&r.value)),
                     ]
                     .spacing(5)
                     .width(Length::Fill),
@@ -1498,7 +1590,7 @@ impl App {
             })
             .collect();
         let pinned_row: Element<'_, Message> = if pinned.is_empty() {
-            text("Nothing pinned. Click any reading below to pin it here.").size(13).color(FAINT).into()
+            text("Nothing pinned. Click any reading below to pin it here.").size(theme::ty::SMALL).color(FAINT).into()
         } else {
             row(pinned).spacing(10).into()
         };
@@ -1528,8 +1620,8 @@ impl App {
                     button(
                         row![
                             text(if pinned { "◆ " } else { "" }).size(10).color(AMBER),
-                            text(r.label.clone()).size(13).color(MUTED).width(Length::Fill),
-                            text(fmt_value(&r.value)).size(13).font(MONO).color(value_color(&r.value)),
+                            text(r.label.clone()).size(theme::ty::SMALL).color(MUTED).width(Length::Fill),
+                            text(fmt_value(&r.value)).size(theme::ty::SMALL).font(MONO).color(value_color(&r.value)),
                         ]
                         .align_y(Alignment::Center),
                     )
@@ -1541,7 +1633,7 @@ impl App {
             }
             let card = panel(
                 column![
-                    row![text(*name).size(18), space::horizontal(), text(format!("{} keys", rows.len())).size(12).font(MONO).color(FAINT)]
+                    row![text(*name).size(18), space::horizontal(), text(format!("{} keys", rows.len())).size(theme::ty::SMALL).font(MONO).color(FAINT)]
                         .align_y(Alignment::Center),
                     body,
                 ]
@@ -1551,7 +1643,7 @@ impl App {
             shown += 1;
         }
         let grid: Element<'_, Message> = if shown == 0 {
-            panel(text("No readings match the filter.").size(14))
+            panel(text("No readings match the filter.").size(theme::ty::BODY))
         } else {
             row![left.width(Length::Fill), right.width(Length::Fill)].spacing(16).into()
         };
@@ -1596,16 +1688,8 @@ fn divider<'a>() -> Element<'a, Message> {
     container(space::vertical()).width(Length::Fill).height(1).style(theme::line).into()
 }
 
-/// A panel heading: title and hint on the left, a control on the right.
-fn head<'a>(title: &'a str, hint: &'a str, right: Element<'a, Message>) -> Element<'a, Message> {
-    row![column![text(title).size(19), text(hint).size(12).color(MUTED)].spacing(4).width(Length::Fill), right]
-        .spacing(16)
-        .align_y(Alignment::Center)
-        .into()
-}
-
 fn info_tile<'a>(label: &'a str, value: String) -> Element<'a, Message> {
-    container(column![text(label).size(11).color(MUTED), text(value).size(14).font(MONO)].spacing(5))
+    container(column![text(label).size(theme::ty::CAPTION).color(MUTED), text(value).size(theme::ty::BODY).font(MONO)].spacing(5))
         .padding([10, 12])
         .width(Length::Fill)
         .style(theme::tile)
@@ -1613,7 +1697,7 @@ fn info_tile<'a>(label: &'a str, value: String) -> Element<'a, Message> {
 }
 
 fn stat_tile<'a>(label: &'a str, value: String, color: Color) -> Element<'a, Message> {
-    container(column![text(label).size(11).color(MUTED), text(value).size(18).font(MONO).color(color)].spacing(6))
+    container(column![text(label).size(theme::ty::CAPTION).color(MUTED), text(value).size(18).font(MONO).color(color)].spacing(6))
         .padding([11, 12])
         .width(Length::Fill)
         .style(theme::tile)
@@ -1623,9 +1707,9 @@ fn stat_tile<'a>(label: &'a str, value: String, color: Color) -> Element<'a, Mes
 fn metric_card<'a>(title: &'a str, value: String, sub: String, sub_color: Color, accent: Color) -> Element<'a, Message> {
     container(
         column![
-            row![text(title.to_uppercase()).size(11).color(MUTED), space::horizontal(), text("●").size(9).color(accent)].align_y(Alignment::Center),
-            text(value).size(30),
-            text(sub).size(12).color(sub_color),
+            row![text(title.to_uppercase()).size(theme::ty::CAPTION).color(MUTED), space::horizontal(), text("●").size(9).color(accent)].align_y(Alignment::Center),
+            text(value).size(theme::ty::TITLE),
+            text(sub).size(theme::ty::SMALL).color(sub_color),
         ]
         .spacing(8),
     )
@@ -1638,14 +1722,14 @@ fn metric_card<'a>(title: &'a str, value: String, sub: String, sub_color: Color,
 fn summary_row<'a>(label: &'a str, value: String, color: Color) -> Element<'a, Message> {
     column![
         container(space::vertical()).width(Length::Fill).height(1).style(theme::line),
-        row![text(label).size(13).font(MONO).color(MUTED), space::horizontal(), text(value).size(13).font(MONO).color(color)],
+        row![text(label).size(theme::ty::SMALL).font(MONO).color(MUTED), space::horizontal(), text(value).size(theme::ty::SMALL).font(MONO).color(color)],
     ]
     .spacing(9)
     .into()
 }
 
 fn chip<'a>(label: &'a str, selected: bool, msg: Message) -> Element<'a, Message> {
-    button(text(label).size(13)).padding([6, 14]).style(theme::chip_button(selected)).on_press(msg).into()
+    button(text(label).size(theme::ty::SMALL)).padding([6, 14]).style(theme::chip_button(selected)).on_press(msg).into()
 }
 
 #[cfg(test)]
@@ -2061,6 +2145,47 @@ mod tests {
         let _ = a.update(Message::KbSaved(Err("disk full".into())));
         assert!(!a.busy);
         assert_eq!(a.status, "Not saved: disk full");
+    }
+
+    #[test]
+    fn the_layout_adapts_to_the_width_it_is_given() {
+        let at = |w: f32| super::Layout { width: w };
+        // Half a screen (a normal tile in Hyprland): one column, headings still beside their controls.
+        let half = at(740.0);
+        assert!(!half.two_columns() && !half.stack_heads() && !half.stack_tiles());
+        assert!(half.width >= super::Layout::TOP_BAR_ONE_ROW, "a half-screen tile keeps the one-row top bar");
+        assert_eq!(half.cards_per_row(), 3);
+        // Very narrow: everything stacks, two cards a row.
+        let tiny = at(510.0);
+        assert!(!tiny.two_columns() && tiny.stack_heads() && tiny.stack_tiles());
+        assert_eq!(tiny.cards_per_row(), 2);
+        // The default window: two columns, headings beside controls, five cards across.
+        let normal = at(1240.0);
+        assert!(normal.two_columns() && !normal.stack_heads() && !normal.stack_tiles());
+        assert_eq!(normal.cards_per_row(), 5);
+        // Just under the two-column threshold must not leave two cramped columns.
+        assert!(!at(1099.0).two_columns() && at(1100.0).two_columns());
+        // Wider never makes it more cramped.
+        let mut last = (true, true, 0usize);
+        for w in (400..2000).step_by(20) {
+            let l = at(w as f32);
+            let now = (l.stack_heads(), l.stack_tiles(), l.cards_per_row());
+            assert!(!now.0 || last.0, "heads stack at {w} but not at a narrower width");
+            assert!(!now.1 || last.1);
+            assert!(now.2 >= last.2.min(now.2), "cards per row never shrinks as the window grows ({w})");
+            last = now;
+        }
+    }
+
+    #[test]
+    fn every_page_renders_at_every_width() {
+        let mut a = app();
+        for w in [400.0, 510.0, 740.0, 1000.0, 1240.0, 1600.0] {
+            for page in [Page::Controls, Page::Metrics, Page::Sensors, Page::Shortcuts, Page::Laptop] {
+                a.page = page;
+                let _ = a.view_at(super::Layout { width: w });
+            }
+        }
     }
 
     #[test]

@@ -11,14 +11,27 @@ pub const INSET: Color = Color::from_rgb8(0x14, 0x13, 0x12);
 pub const INSET_BORDER: Color = Color::from_rgb8(0x2a, 0x27, 0x24);
 pub const HOVER: Color = Color::from_rgb8(0x26, 0x23, 0x20);
 pub const TEXT: Color = Color::from_rgb8(0xed, 0xe9, 0xe4);
-pub const MUTED: Color = Color::from_rgb8(0x9c, 0x96, 0x8e);
-pub const FAINT: Color = Color::from_rgb8(0x6f, 0x6a, 0x63);
+/// Secondary text: 7.6:1 on a card (the accessibility guideline asks for 4.5:1).
+pub const MUTED: Color = Color::from_rgb8(0xb0, 0xaa, 0xa1);
+/// Tertiary text ("not set", hints): 5.0:1 or better on every surface, still clearly below MUTED.
+pub const FAINT: Color = Color::from_rgb8(0x92, 0x8c, 0x84);
 pub const AMBER: Color = Color::from_rgb8(0xf5, 0xa3, 0x12);
 pub const ON_AMBER: Color = Color::from_rgb8(0x1c, 0x14, 0x05);
 pub const GREEN: Color = Color::from_rgb8(0x3d, 0xdc, 0x97);
 pub const BLUE: Color = Color::from_rgb8(0x86, 0xc9, 0xf4);
 pub const PEACH: Color = Color::from_rgb8(0xf7, 0xb2, 0x6b);
 pub const RED: Color = Color::from_rgb8(0xf0, 0x6a, 0x5e);
+
+/// The type scale. Everything the user has to read is at least `CAPTION`; hints and row text are
+/// `SMALL`, body copy `BODY`. Use these instead of bare numbers so the scale stays one decision.
+pub mod ty {
+    pub const CAPTION: f32 = 12.0;
+    pub const SMALL: f32 = 13.0;
+    pub const BODY: f32 = 14.0;
+    pub const LABEL: f32 = 15.0;
+    pub const HEADING: f32 = 19.0;
+    pub const TITLE: f32 = 30.0;
+}
 
 /// Used for numbers and values. Falls back to the default font if not installed.
 pub const MONO: Font = Font::with_name("JetBrainsMono Nerd Font");
@@ -162,7 +175,8 @@ pub fn ghost(_: &Theme, status: button::Status) -> button::Style {
     button::Style {
         background: hovered.then_some(Background::Color(HOVER)),
         text_color: TEXT,
-        border: Border { radius: 6.0.into(), ..Default::default() },
+        // A faint outline so it still reads as a button when it is not hovered.
+        border: Border { color: if hovered { PANEL_BORDER } else { INSET_BORDER }, width: 1.0, radius: 6.0.into() },
         ..Default::default()
     }
 }

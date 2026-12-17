@@ -1,0 +1,35 @@
+# UX audit (working document)
+
+Method: every page rendered with the app's own `--screenshot` flag on the real machine (read-only),
+at three simulated widths using the developer flag `--scale`. On the tested laptop (monitor scale
+1.25) the captured window is 926 px wide, which is **about 740 logical pixels: what a half-screen
+tile gets in Hyprland**. `--scale 1.45` stresses it (about 510), `--scale 0.75` widens it (about 990).
+Contrast is calculated, not judged by eye (WCAG 2.x ratios; 4.5 is the guideline for body text).
+
+## Findings
+
+| # | Finding | Severity | Where it gets fixed |
+|---|---|---|---|
+| 1 | **Fixed in phase 1.** At ~740 px the Controls page breaks: two columns, headings wrap into thin strips, segmented controls squeeze their titles; at ~510 px text overlaps. Hyprland users tile windows, so this is a normal width, not an edge case. | high | phase 1 (responsive layout) |
+| 2 | **Fixed in phase 1.** Metrics tiles crowd at narrow widths ("BATTERY HEALTH" collides with its dot). | medium | phase 1 |
+| 3 | **Fixed in phase 1.** Faintest text colour was 3.3:1 on cards (guideline 4.5) and used ~19 times for real information; 11-13 px text ~115 times. | medium | phase 1 (done: new colours and a type scale) |
+| 4 | "Supported controls" shows internal ids (`kbd-backlight`, `charge-type`). | medium | phase 4 |
+| 5 | **Fixed in phase 1.** Quiet buttons ("Switch off", "Reload Hyprland", the X) look like plain text: no affordance. | medium | phase 1 |
+| 6 | Jargon: Governor, Energy preference, Platform target, amd-pmf, BAT0 draw, "Health 101 %" (looks like a bug). No hover help outside Shortcuts. | medium | phase 4 |
+| 7 | A stopped daemon is signalled only by a small pill in the corner; features silently stop. | high | phase 2 (banner + built-in checks) |
+| 8 | Result of an action is one line of faint status text. | medium | phase 2 (toasts, undo) |
+| 9 | Presets that change conservation mode apply with no warning. | medium | phase 2 (confirmation) |
+| 10 | No in-app keyboard use; page, pins and filters are not remembered. | low-medium | phase 2 |
+| 11 | The Shortcuts page is long (about 20 action rows plus up to 150 binds in one scroll). | medium | phase 3 (restructure), not started |
+| 12 | Sensors, This laptop and Shortcuts hold up at ~740 px. | ok | none |
+
+## Not covered
+- Behaviour that depends on feel (animation speed, whether feedback is noticed) needs a person at the real window.
+- The daemon-stopped state, the Shortcuts editor open, and Hyprland-not-running are checked in tests but were not part of this capture.
+- Screen-reader support is limited by the toolkit (iced); not assessed.
+
+## Phase 1 result
+Re-captured at the same widths: at ~740 px Controls is one column with headings beside their controls and
+Metrics cards wrap 3 + 2; at ~510 px headings and tiles stack with no overlap and the top bar takes two rows;
+wide windows keep two columns. Text colours now measure 14.5 / 7.6 / 5.3 on a card (primary / secondary /
+tertiary); every size is a named step of `theme::ty`.
