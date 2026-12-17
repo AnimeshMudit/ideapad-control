@@ -1,6 +1,6 @@
 # Maintainer: Animesh Mudit
 pkgname=ideapad-control
-pkgver=0.1.8
+pkgver=0.1.9
 pkgrel=1
 pkgdesc='Hardware control panel for Lenovo IdeaPad laptops (power profile, battery limits, history)'
 arch=('x86_64')
@@ -56,6 +56,10 @@ package() {
     | install -Dm644 /dev/stdin "$pkgdir/usr/lib/systemd/system/ideapad-controld.service"
   sed 's|/usr/local/bin|/usr/bin|g' packaging/ideapad-control.desktop \
     | install -Dm644 /dev/stdin "$pkgdir/usr/share/applications/ideapad-control.desktop"
+
+  # Under /usr/share, not /usr/local: launchers only trust icon themes that have an index.theme.
+  install -Dm644 packaging/ideapad-control.svg \
+    "$pkgdir/usr/share/icons/hicolor/scalable/apps/ideapad-control.svg"
 
   install -Dm644 packaging/org.ideapadcontrol.Daemon1.conf \
     "$pkgdir/usr/share/dbus-1/system.d/org.ideapadcontrol.Daemon1.conf"
