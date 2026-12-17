@@ -55,6 +55,25 @@ pub fn inset(_: &Theme) -> container::Style {
     container::Style { background: Some(Background::Color(INSET)), border: border(INSET_BORDER, 9.0), ..Default::default() }
 }
 
+/// The banner under the top bar that says something needs attention.
+pub fn banner(_: &Theme) -> container::Style {
+    container::Style {
+        background: Some(Background::Color(Color::from_rgb8(0x2a, 0x1d, 0x0c))),
+        border: Border { color: Color::from_rgb8(0x5a, 0x3d, 0x12), width: 1.0, radius: 0.0.into() },
+        ..Default::default()
+    }
+}
+
+/// A toast: a raised card outlined in the colour of what it says (amber waiting, green done, red failed).
+pub fn toast(accent: Color) -> impl Fn(&Theme) -> container::Style {
+    move |_| container::Style {
+        background: Some(Background::Color(PANEL)),
+        border: border(accent, 10.0),
+        shadow: iced::Shadow { color: Color::from_rgba(0.0, 0.0, 0.0, 0.55), offset: iced::Vector::new(0.0, 4.0), blur_radius: 14.0 },
+        ..Default::default()
+    }
+}
+
 /// Small rounded label, e.g. the product name chip.
 pub fn chip(_: &Theme) -> container::Style {
     container::Style { background: Some(Background::Color(INSET)), border: border(INSET_BORDER, 6.0), ..Default::default() }

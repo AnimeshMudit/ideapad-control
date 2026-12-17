@@ -294,6 +294,24 @@ the project should handle, open an issue with the output of `ideapad-control rep
 
 or open **IdeaPad Control** from your application menu.
 
+### In the window
+
+- **What just happened** appears as a small card at the bottom right: green when it worked, red when
+  it did not (with why), amber while it waits for you to authorize. A change to a control has an
+  **Undo** button for a few seconds. Cards go away by themselves.
+- **Presets that turn on conservation mode** (the battery then stops charging at about 60%) ask
+  first.
+- **If the background service is not running**, a banner under the top bar says what that switches
+  off (auto power mode, the battery saver, the history). **Find out why** runs the same checks as
+  `ideapad-control doctor` right there, and **Copy the start command** puts the usual fix on the
+  clipboard.
+- **Keys:** `Ctrl+1` to `Ctrl+5` switch pages, `/` jumps to the filter box on the Sensors and
+  Shortcuts pages, `Esc` closes whatever is open (a question, an editor, the checks, the cards).
+- **Remembered between runs:** the page you were on and the readings you pinned
+  (`~/.config/ideapad-control/gui`).
+- **Narrow windows:** the layout adapts, down to about 500 px wide, because tiled windows are often
+  half a screen.
+
 ## Development
 
 The daemon has a safe development mode: a private session bus, a **fake sysfs

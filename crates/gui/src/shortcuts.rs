@@ -7,7 +7,7 @@
 use super::{blocking, divider, panel, App, Message};
 use crate::theme::{self, AMBER, FAINT, GREEN, MONO, MUTED, TEXT};
 use iced::keyboard::{key::Named, Key, Modifiers};
-use iced::widget::{button, column, container, row, text, text_input};
+use iced::widget::{button, column, container, row, text, text_input, Id};
 use iced::{clipboard, Alignment, Element, Length, Task};
 use ideapad_control_core::control::SystemRunner;
 use ideapad_control_core::keybinds::{self, Action, Config, Custom, Explained, HyprBind};
@@ -606,7 +606,7 @@ impl App {
         let mut body = column![
             row![
                 column![text("All Hyprland shortcuts").size(theme::ty::HEADING), text("Everything Hyprland has bound right now, and what each one does (hover a line for the technical detail). Yours from this app are marked. Change replaces what a shortcut runs; Switch off removes it.").size(theme::ty::SMALL).color(MUTED)].spacing(2).width(Length::Fill),
-                text_input("Filter…", &self.kb.filter).on_input(Message::KbFilter).padding([8, 12]).size(theme::ty::SMALL).width(Length::Fixed(220.0)),
+                text_input("Filter…", &self.kb.filter).id(Id::new("shortcut-filter")).on_input(Message::KbFilter).padding([8, 12]).size(theme::ty::SMALL).width(Length::Fixed(220.0)),
                 button(text("Refresh").size(theme::ty::SMALL)).padding([8, 14]).style(theme::chip_button(false)).on_press(Message::KbRefresh),
             ]
             .spacing(10)

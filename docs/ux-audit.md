@@ -16,10 +16,10 @@ Contrast is calculated, not judged by eye (WCAG 2.x ratios; 4.5 is the guideline
 | 4 | "Supported controls" shows internal ids (`kbd-backlight`, `charge-type`). | medium | phase 4 |
 | 5 | **Fixed in phase 1.** Quiet buttons ("Switch off", "Reload Hyprland", the X) look like plain text: no affordance. | medium | phase 1 |
 | 6 | Jargon: Governor, Energy preference, Platform target, amd-pmf, BAT0 draw, "Health 101 %" (looks like a bug). No hover help outside Shortcuts. | medium | phase 4 |
-| 7 | A stopped daemon is signalled only by a small pill in the corner; features silently stop. | high | phase 2 (banner + built-in checks) |
-| 8 | Result of an action is one line of faint status text. | medium | phase 2 (toasts, undo) |
-| 9 | Presets that change conservation mode apply with no warning. | medium | phase 2 (confirmation) |
-| 10 | No in-app keyboard use; page, pins and filters are not remembered. | low-medium | phase 2 |
+| **Fixed in phase 2.** 7 | A stopped daemon is signalled only by a small pill in the corner; features silently stop. | high | phase 2 (banner + built-in checks) |
+| **Fixed in phase 2.** 8 | Result of an action is one line of faint status text. | medium | phase 2 (toasts, undo) |
+| **Fixed in phase 2.** 9 | Presets that change conservation mode apply with no warning. | medium | phase 2 (confirmation) |
+| **Fixed in phase 2.** 10 | No in-app keyboard use; page, pins and filters are not remembered. | low-medium | phase 2 |
 | 11 | The Shortcuts page is long (about 20 action rows plus up to 150 binds in one scroll). | medium | phase 3 (restructure), not started |
 | 12 | Sensors, This laptop and Shortcuts hold up at ~740 px. | ok | none |
 
@@ -33,3 +33,12 @@ Re-captured at the same widths: at ~740 px Controls is one column with headings 
 Metrics cards wrap 3 + 2; at ~510 px headings and tiles stack with no overlap and the top bar takes two rows;
 wide windows keep two columns. Text colours now measure 14.5 / 7.6 / 5.3 on a card (primary / secondary /
 tertiary); every size is a named step of `theme::ty`.
+
+## Phase 2 result
+- A stopped service now shows a banner under the top bar, with the built-in checks and the start command.
+- Each outcome is a toast (waiting / done / failed, auto-dismissing); a changed control offers Undo.
+- Presets that turn conservation mode on ask before applying.
+- Keys: Ctrl+1..5, `/`, Esc. The page and pins are remembered between runs.
+- Verified by tests (318) and by screenshots of the toast, confirmation and banner states (`--demo`). **Not
+  verified on real key presses, the real authorization prompt, or over several real runs** (persistence is
+  covered by tests with a temporary folder): those need someone at the window.

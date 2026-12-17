@@ -7,6 +7,7 @@
 //! Developer flags (not needed for normal use):
 //!   --session-bus            talk to a dev daemon on the session bus
 //!   --page <controls|metrics|sensors|shortcuts|laptop>   open on that page
+//!   --demo <toasts|confirm|banner>   start in a sample state (developer: for screenshots)
 //!   --scale <0.4..3>         draw at this scale (developer: simulate a narrower or wider window)
 //!   --window <seconds>       open the history charts on this window (900, 3600, 21600 or 86400)
 //!   IDEAPAD_PERF=1 (environment)  print update/view/chart-paint timings every ~2 s
@@ -20,7 +21,11 @@ mod perf;
 mod summary;
 mod theme;
 
+mod daemon_help;
+mod feedback;
+mod hotkeys;
 mod shortcuts;
+mod ui_state;
 
 use chart::{Bolt, Chart, Series, YRange};
 use iced::widget::scrollable::AbsoluteOffset;
@@ -48,20 +53,35 @@ fn main() -> iced::Result {
     let args: Vec<String> = std::env::args().collect();
     let session = args.iter().any(|a| a == "--session-bus");
     let value_of = |flag: &str| args.iter().position(|a| a == flag).and_then(|i| args.get(i + 1)).cloned();
-    let page = match value_of("--page").as_deref() {
-        Some("metrics") => Page::Metrics,
-        Some("sensors") => Page::Sensors,
-        Some("laptop") => Page::Laptop,
-        Some("shortcuts") => Page::Shortcuts,
-        _ => Page::Controls,
+    let page_named = |name: &str| match name {
+        "metrics" => Some(Page::Metrics),
+        "sensors" => Some(Page::Sensors),
+        "laptop" => Some(Page::Laptop),
+        "shortcuts" => Some(Page::Shortcuts),
+        "controls" => Some(Page::Controls),
+        _ => None,
     };
+    // An explicit --page wins; otherwise the page you were last on (not for developer screenshots).
+    let remembered = if value_of("--screenshot").is_none() { ui_state::default_path().map(|p| ui_state::load(&p)).and_then(|s| s.page) } else { None };
+    let page = value_of("--page").as_deref().and_then(page_named).or_else(|| remembered.as_deref().and_then(page_named)).unwrap_or(Page::Controls);
     let window = value_of("--window").and_then(|v| v.parse::<u64>().ok()).filter(|s| WINDOWS.iter().any(|w| w.1 == *s)).unwrap_or(3600);
     let shot = value_of("--screenshot").map(PathBuf::from);
     // Developer option: draw everything at this scale, which narrows (above 1) or widens (below 1)
     // the layout the window sees, to check how pages behave at other widths without resizing it.
     let scale = value_of("--scale").and_then(|v| v.parse::<f32>().ok()).filter(|s| (0.4..=3.0).contains(s)).unwrap_or(1.0);
 
-    iced::application(move || App::new(session, page, window, shot.clone()), App::update, App::view)
+    // Developer option: start in a sample state (toasts, a confirmation, the daemon banner) so it can be
+    // screenshotted without making it happen for real.
+    let demo = value_of("--demo");
+
+    iced::application(
+        move || {
+            let (app, task) = App::new(session, page, window, shot.clone());
+            (app.with_demo(demo.as_deref()), task)
+        },
+        App::update,
+        App::view,
+    )
         .title("IdeaPad Control")
         .subscription(App::subscription)
         .theme(|_: &App| theme::app())
@@ -185,6 +205,20 @@ enum Message {
     PresetSaved(Result<String, String>),
     PresetDelete(String),
     PresetDeleted(Result<String, String>),
+    /// Put a control back to what it was (the Undo on a toast).
+    Undo(u64),
+    ToastDismiss(u64),
+    /// Apply this preset now (after it has been confirmed, or if it needs no confirmation).
+    PresetConfirmed(String),
+    ConfirmYes,
+    ConfirmNo,
+    /// A key no text field took: the window's own keys (see hotkeys.rs).
+    Hotkey(iced::keyboard::Key, iced::keyboard::Modifiers),
+    /// Run the built-in checks (the banner shown when the daemon is not running).
+    Diagnose,
+    Diagnosed(Vec<ideapad_control_core::doctor::Check>),
+    DiagClose,
+    CopyFix,
     /// Shortcuts page (see shortcuts.rs).
     KbLoaded(Box<shortcuts::Loaded>),
     KbRefresh,
@@ -277,8 +311,19 @@ struct App {
     /// A freshly shown page fades and slides in: 0 -> 1.
     page_anim: Animation<f32>,
     /// The status line fades in whenever its text changes.
-    status_anim: Animation<f32>,
     status_seen: String,
+    toasts: feedback::Toasts,
+    /// What the last successful control change replaced, for the Undo on its toast.
+    pending_undo: Option<(String, String)>,
+    /// A question waiting for an answer before something with a side effect happens.
+    confirm: Option<feedback::Confirm>,
+    /// A connection attempt has finished at least once (so a missing daemon is not just "not yet").
+    daemon_seen: bool,
+    /// The result of the built-in checks, and whether they are running.
+    diag: Option<Vec<ideapad_control_core::doctor::Check>>,
+    diag_busy: bool,
+    /// Where the page and pins are remembered (none in tests and developer screenshots).
+    state_path: Option<PathBuf>,
 }
 
 fn unix_now() -> f64 {
@@ -295,9 +340,57 @@ async fn blocking<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> 
 }
 
 impl App {
+    /// Write the page and pins to disk (best effort; nothing happens without a state path).
+    fn remember(&self) {
+        if let Some(path) = &self.state_path {
+            let _ = ui_state::save(path, ui_state::PAGE_NAMES[self.page as usize], &self.pins);
+        }
+    }
+
+    /// Apply what was remembered from the last run.
+    fn apply_saved(&mut self, saved: &ui_state::Saved) {
+        if let Some(pins) = &saved.pins {
+            self.pins = pins.clone();
+            self.pins_seeded = true; // the saved list (even an empty one) is what you chose
+        }
+    }
+
+    /// Load a sample state for screenshots (`--demo`). Does nothing for an unknown name.
+    fn with_demo(mut self, demo: Option<&str>) -> Self {
+        use ideapad_control_core::doctor::{Check, Level};
+        let now = Instant::now();
+        match demo {
+            Some("toasts") => {
+                self.toasts.push("cpu-boost: on → off", Some(("cpu-boost".into(), "on".into())), now);
+                self.toasts.push("Saved preset 'Gaming'", None, now);
+                self.toasts.push("Not changed: authorization was cancelled", None, now);
+            }
+            Some("confirm") => {
+                self.confirm = Some(feedback::Confirm {
+                    title: "Apply \"Docked at desk\"?".into(),
+                    body: "This turns on conservation mode: the battery stops charging at about 60% while it is plugged in. You can turn it off again on the Controls page.".into(),
+                    yes: "Apply".into(),
+                    then: Box::new(Message::ConfirmNo),
+                });
+            }
+            Some("banner") => {
+                self.daemon_seen = true;
+                self.client = None;
+                self.diag = Some(vec![
+                    Check { level: Level::Ok, title: "Installed files".into(), detail: "service file, D-Bus policy and polkit action are in place".into(), fix: None },
+                    Check { level: Level::Fail, title: "Service".into(), detail: "ideapad-controld is inactive".into(), fix: Some("sudo systemctl enable --now ideapad-controld.service, then: journalctl -u ideapad-controld -n 30".into()) },
+                    Check { level: Level::Warn, title: "Starts at boot".into(), detail: "the service is not enabled (disabled), so it only runs when started by hand".into(), fix: Some("sudo systemctl enable --now ideapad-controld.service".into()) },
+                ]);
+            }
+            _ => {}
+        }
+        self
+    }
+
     fn new(session: bool, page: Page, window: u64, shot: Option<PathBuf>) -> (Self, Task<Message>) {
         let bus = if session { Bus::Session } else { Bus::System };
-        let app = App {
+        #[cfg_attr(test, allow(unused_mut))]
+        let mut app = App {
             bus,
             report: collect(&Sysfs::system()),
             client: None,
@@ -332,9 +425,23 @@ impl App {
             now: Instant::now(),
             glows: HashMap::new(),
             page_anim: Animation::new(1.0).quick().easing(Easing::EaseOutCubic),
-            status_anim: Animation::new(1.0).quick().easing(Easing::EaseOutCubic),
             status_seen: String::new(),
+            toasts: feedback::Toasts::default(),
+            pending_undo: None,
+            confirm: None,
+            daemon_seen: false,
+            diag: None,
+            diag_busy: false,
+            state_path: None,
         };
+        // Remember the page and pins between runs (not in tests or developer screenshots).
+        #[cfg(not(test))]
+        if app.shot.is_none() {
+            app.state_path = ui_state::default_path();
+            if let Some(saved) = app.state_path.as_deref().map(ui_state::load) {
+                app.apply_saved(&saved);
+            }
+        }
         // Starting on the Shortcuts page (the screenshot flag does) has no click to trigger its load.
         let task = if page == Page::Shortcuts { Task::batch([Self::connect(bus), Self::kb_load()]) } else { Self::connect(bus) };
         (app, task)
@@ -383,16 +490,16 @@ impl App {
     }
 
     /// Send one change to the daemon.
-    fn run_set(&mut self, id: &'static str, value: &'static str) -> Task<Message> {
+    fn run_set(&mut self, id: String, value: String) -> Task<Message> {
         let Some(c) = self.client.clone() else { return Task::none() };
         self.busy = true;
         self.status = "Waiting for authorization…".into();
         // Show the change at once; the real state is re-read when the daemon answers, so a refused or
         // cancelled change snaps back and says why.
         if let Some(row) = self.controls.iter_mut().find(|c| c.0 == id) {
-            row.3 = value.to_string();
+            row.3 = value.clone();
         }
-        Task::perform(blocking(move || c.set(id, value).map(|(p, cur, ch)| (id.to_string(), p, cur, ch))), Message::SetDone)
+        Task::perform(blocking(move || c.set(&id, &value).map(|(p, cur, ch)| (id.clone(), p, cur, ch))), Message::SetDone)
     }
 
     fn update(&mut self, message: Message) -> Task<Message> {
@@ -415,6 +522,7 @@ impl App {
                 }
                 self.ticks = self.ticks.wrapping_add(1);
                 self.copied = self.copied.saturating_sub(1);
+                self.toasts.expire(Instant::now());
                 // Developer screenshot: wait until the first charts have had time to load.
                 let shot = if self.shot.is_some() && self.ticks == 2 {
                     self.shot_started = true;
@@ -476,7 +584,43 @@ impl App {
                     .chain(Task::perform(blocking(|| std::thread::sleep(Duration::from_millis(600))), |_| Message::ShotNext))
             }
             Message::ShotNext => window::latest().map(Message::ShotWindow),
+            Message::Hotkey(key, mods) => {
+                if self.kb.recording {
+                    return self.kb_update(Message::KbKey(key, mods));
+                }
+                match hotkeys::hotkey(&key, mods) {
+                    Some(hotkeys::Hot::Page(i)) => match PAGES.get(i) {
+                        Some((p, _)) => self.update_inner(Message::Page(*p)),
+                        None => Task::none(),
+                    },
+                    Some(hotkeys::Hot::Escape) => {
+                        // The innermost thing first: a question, then an editor, then the checks, then the toasts.
+                        if self.confirm.is_some() {
+                            self.confirm = None;
+                        } else if self.kb.edit.is_some() {
+                            self.kb.edit = None;
+                            self.kb.recording = false;
+                        } else if self.diag.is_some() {
+                            self.diag = None;
+                        } else {
+                            self.toasts.dismiss_all();
+                        }
+                        Task::none()
+                    }
+                    Some(hotkeys::Hot::Search) => match self.page {
+                        Page::Sensors => operation::focus(Id::new("sensor-filter")),
+                        Page::Shortcuts => operation::focus(Id::new("shortcut-filter")),
+                        _ => Task::none(),
+                    },
+                    None => Task::none(),
+                }
+            }
+            Message::Diagnose | Message::Diagnosed(_) | Message::DiagClose | Message::CopyFix => self.diag_update(message),
             Message::Connected(c) => {
+                self.daemon_seen = true;
+                if c.is_some() {
+                    self.diag = None; // it is back: the explanation is out of date
+                }
                 self.client = c;
                 match &self.client {
                     Some(c) => Task::batch([Self::load_controls(c), Self::load_auto(c), Self::load_saver(c), Self::load_history(c, self.window), Self::load_presets(c)]),
@@ -500,6 +644,7 @@ impl App {
                 let at = Instant::now();
                 self.page_anim = Animation::new(0.0).quick().easing(Easing::EaseOutCubic).go(1.0, at);
                 self.now = at;
+                self.remember();
                 if p == Page::Shortcuts { Self::kb_load() } else { Task::none() }
             }
             Message::KbLoaded(_) | Message::KbRefresh | Message::KbEdit(_) | Message::KbAdd | Message::KbEditCustom(_) | Message::KbChange(_) | Message::KbDisable(_) | Message::KbRemoveCustom(_) | Message::KbReload | Message::KbLabel(_) | Message::KbCommand(_) | Message::KbCancel | Message::KbInput(_) | Message::KbRecord | Message::KbKey(..) | Message::KbFilter(_) | Message::KbSave | Message::KbClear(_) | Message::KbSaved(_) | Message::KbCopyLine => self.kb_update(message),
@@ -606,9 +751,41 @@ impl App {
                 }
             }
             Message::Set(id, value) => {
-                self.run_set(id, value)
+                self.run_set(id.to_string(), value.to_string())
             }
+            Message::Undo(toast) => match self.toasts.take_undo(toast) {
+                Some((id, previous)) => self.run_set(id, previous),
+                None => Task::none(),
+            },
+            Message::ToastDismiss(id) => {
+                self.toasts.dismiss(id);
+                Task::none()
+            }
+            Message::ConfirmNo => {
+                self.confirm = None;
+                Task::none()
+            }
+            Message::ConfirmYes => match self.confirm.take() {
+                Some(c) => self.update_inner(*c.then),
+                None => Task::none(),
+            },
             Message::Preset(name) => {
+                if self.busy {
+                    return Task::none();
+                }
+                let steps = self.presets.iter().find(|p| p.0 == name).map(|p| p.2.clone()).unwrap_or_default();
+                if feedback::preset_needs_confirmation(&steps) {
+                    self.confirm = Some(feedback::Confirm {
+                        title: format!("Apply \"{name}\"?"),
+                        body: "This turns on conservation mode: the battery stops charging at about 60% while it is plugged in. You can turn it off again on the Controls page.".into(),
+                        yes: "Apply".into(),
+                        then: Box::new(Message::PresetConfirmed(name)),
+                    });
+                    return Task::none();
+                }
+                self.update_inner(Message::PresetConfirmed(name))
+            }
+            Message::PresetConfirmed(name) => {
                 let Some(c) = self.client.clone() else { return Task::none() };
                 if self.busy {
                     return Task::none();
@@ -694,6 +871,10 @@ impl App {
             }
             Message::SetDone(result) => {
                 self.busy = false;
+                self.pending_undo = match &result {
+                    Ok((id, prev, _, true)) => Some((id.clone(), prev.clone())),
+                    _ => None,
+                };
                 self.status = match result {
                     Ok((id, prev, cur, true)) => format!("{id}: {prev} → {cur}"),
                     Ok((id, _, cur, false)) => format!("{id}: already {cur}"),
@@ -719,6 +900,7 @@ impl App {
                     }
                     None => self.pins.push(label),
                 }
+                self.remember();
                 Task::none()
             }
             Message::Copy => {
@@ -730,11 +912,12 @@ impl App {
 
     fn subscription(&self) -> Subscription<Message> {
         let tick = time::every(Duration::from_secs(2)).map(|_| Message::Tick);
-        // While recording a shortcut, listen for the next key press that no text field took.
-        let tick = if self.kb.recording { Subscription::batch([tick, iced::event::listen_with(|event, status, _| match (event, status) {
-            (iced::Event::Keyboard(iced::keyboard::Event::KeyPressed { key, modifiers, .. }), iced::event::Status::Ignored) => Some(Message::KbKey(key, modifiers)),
+        // Keys no text field took: the window's own keys, and the next key while recording a shortcut.
+        let keys = iced::event::listen_with(|event, status, _| match (event, status) {
+            (iced::Event::Keyboard(iced::keyboard::Event::KeyPressed { key, modifiers, .. }), iced::event::Status::Ignored) => Some(Message::Hotkey(key, modifiers)),
             _ => None,
-        })]) } else { tick };
+        });
+        let tick = Subscription::batch([tick, keys]);
         // Frames are only requested while something is actually moving, so an idle window costs nothing.
         if self.animating(Instant::now()) {
             Subscription::batch([tick, window::frames().map(Message::Frame)])
@@ -747,7 +930,6 @@ impl App {
 
     fn animating(&self, at: Instant) -> bool {
         self.page_anim.is_animating(at)
-            || self.status_anim.is_animating(at)
             || self.glows.values().any(|a| a.is_animating(at))
     }
 
@@ -797,9 +979,13 @@ impl App {
                 self.aim("saver", &level.to_string(), percent == level, at);
             }
         }
+        // Every new status sentence becomes a toast (with Undo when a control just changed).
         if self.status != self.status_seen {
             self.status_seen = self.status.clone();
-            self.status_anim = Animation::new(0.0).quick().easing(Easing::EaseOutCubic).go(1.0, at);
+            let undo = self.pending_undo.take();
+            if !self.status.is_empty() {
+                self.toasts.push(&self.status, undo, at);
+            }
         }
         // Advance the clock even when nothing is moving: a finished animation then shows its final values
         // instead of whatever the last frame drew.
@@ -870,7 +1056,7 @@ impl App {
     }
 
     fn view_inner(&self) -> Element<'_, Message> {
-        responsive(move |size| self.view_at(Layout { width: size.width })).into()
+        self.overlay(responsive(move |size| self.view_at(Layout { width: size.width })).into())
     }
 
     fn view_at(&self, lay: Layout) -> Element<'_, Message> {
@@ -886,9 +1072,14 @@ impl App {
         let body = scrollable(container(content).padding(padding)).id(Id::new(BODY)).width(Length::Fill).height(Length::Fill);
         let veil = container(space::vertical()).width(Length::Fill).height(Length::Fill).style(theme::veil(1.0 - t));
         let body = stack![body, veil].width(Length::Fill).height(Length::Fill);
-        column![
+        let mut page = column![
             container(self.top_bar(lay.width)).height(if lay.width < Layout::TOP_BAR_ONE_ROW { Length::Shrink } else { Length::Fixed(60.0) }),
-            container(space::vertical()).width(Length::Fill).height(1).style(theme::line), body].into()
+            container(space::vertical()).width(Length::Fill).height(1).style(theme::line),
+        ];
+        if let Some(banner) = self.daemon_banner() {
+            page = page.push(banner);
+        }
+        page.push(body).into()
     }
 
     /// `width` is the logical width available: extras are dropped when space is short so nothing overlaps.
@@ -1044,10 +1235,8 @@ impl App {
         let left = column![power, battery, cpu].spacing(16).width(if lay.two_columns() { Length::FillPortion(5) } else { Length::Fill });
         let right = column![self.presets_panel(), self.auto_panel(lay), self.snapshot_panel()].spacing(16).width(if lay.two_columns() { Length::FillPortion(3) } else { Length::Fill });
 
-        let fade = self.status_anim.interpolate_with(|v| v, self.now);
-        let status = text(if self.status.is_empty() { " ".to_string() } else { self.status.clone() }).size(theme::ty::SMALL).color(Color { a: MUTED.a * fade, ..MUTED });
         let body: Element<'_, Message> = if lay.two_columns() { row![left, right].spacing(16).into() } else { column![left, right].spacing(16).into() };
-        column![title, body, status].spacing(18).into()
+        column![title, body].spacing(18).into()
     }
 
     fn presets_panel(&self) -> Element<'_, Message> {
@@ -1559,7 +1748,7 @@ impl App {
             ]
             .spacing(4)
             .width(Length::Fill),
-            text_input("Filter sensors…", &self.filter).on_input(Message::Filter).padding([8, 12]).size(theme::ty::SMALL).width(Length::Fixed(230.0)),
+            text_input("Filter sensors…", &self.filter).id(Id::new("sensor-filter")).on_input(Message::Filter).padding([8, 12]).size(theme::ty::SMALL).width(Length::Fixed(230.0)),
             button(text(if self.copied > 0 { "Copied ✓" } else { "Copy snapshot" }).size(theme::ty::SMALL))
                 .padding([8, 14])
                 .style(theme::card_button)
@@ -1898,14 +2087,193 @@ mod tests {
     }
 
     #[test]
-    fn a_new_status_message_fades_in() {
+    fn the_daemon_banner_waits_for_a_failed_attempt_and_explains_itself() {
+        use ideapad_control_core::doctor::{Check, Level};
         let mut a = app();
+        assert!(a.daemon_banner().is_none(), "no banner while the first connection attempt is in flight");
+        let _ = a.update(Message::Connected(None));
+        assert!(a.daemon_seen && a.daemon_banner().is_some(), "the attempt failed: say so");
+        let _ = a.view();
+        let _ = a.update(Message::Diagnose);
+        assert!(a.diag_busy, "the checks are running");
+        let _ = a.update(Message::Diagnose);
+        let checks = vec![
+            Check { level: Level::Fail, title: "Service".into(), detail: "ideapad-controld is inactive".into(), fix: Some("sudo systemctl enable --now ideapad-controld.service".into()) },
+            Check { level: Level::Ok, title: "Installed files".into(), detail: "in place".into(), fix: None },
+            Check { level: Level::Warn, title: "Starts at boot".into(), detail: "reboot to confirm".into(), fix: None },
+        ];
+        let _ = a.update(Message::Diagnosed(checks));
+        assert!(!a.diag_busy && a.diag.as_ref().is_some_and(|d| d.len() == 3));
+        for w in [400.0, 740.0, 1240.0] {
+            let _ = a.view_at(super::Layout { width: w }); // with the list open, at every width
+        }
+        let _ = a.update(Message::DiagClose);
+        assert!(a.diag.is_none());
+        let _ = a.update(Message::CopyFix);
+        assert!(a.status.contains("Copied"));
+    }
+
+    #[test]
+    fn page_names_on_disk_follow_the_tab_order() {
+        for (i, (page, _)) in super::PAGES.iter().enumerate() {
+            assert_eq!(*page as usize, i, "the tab order and the Page enum agree");
+        }
+        let names = super::ui_state::PAGE_NAMES;
+        assert_eq!(names.len(), super::PAGES.len());
+        assert_eq!((names[Page::Controls as usize], names[Page::Shortcuts as usize], names[Page::Laptop as usize]), ("controls", "shortcuts", "laptop"));
+    }
+
+    #[test]
+    fn keys_switch_pages_and_escape_closes_the_innermost_thing() {
+        use iced::keyboard::{key::Named, Key, Modifiers};
+        let mut a = app();
+        let ctrl = |a: &mut App, d: &str| {
+            let _ = a.update(Message::Hotkey(Key::Character(d.into()), Modifiers::CTRL));
+        };
+        ctrl(&mut a, "3");
+        assert_eq!(a.page, Page::Sensors);
+        ctrl(&mut a, "5");
+        assert_eq!(a.page, Page::Laptop);
+        ctrl(&mut a, "1");
+        assert_eq!(a.page, Page::Controls);
+        ctrl(&mut a, "9"); // not a page
+        assert_eq!(a.page, Page::Controls);
+        // Escape peels things off from the inside out.
+        let esc = |a: &mut App| {
+            let _ = a.update(Message::Hotkey(Key::Named(Named::Escape), Modifiers::empty()));
+        };
+        a.status = "Saved it".into();
+        a.sync_animations();
+        a.diag = Some(vec![]);
+        let _ = a.update(Message::Preset("Docked at desk".into()));
+        assert!(a.confirm.is_some());
+        esc(&mut a);
+        assert!(a.confirm.is_none() && a.diag.is_some() && !a.toasts.is_empty(), "the question went first");
+        esc(&mut a);
+        assert!(a.diag.is_none() && !a.toasts.is_empty(), "then the checks list");
+        esc(&mut a);
+        assert!(a.toasts.is_empty(), "then the toasts");
+        // The search key does nothing on a page without a filter, and the others do not panic.
+        for p in [Page::Controls, Page::Metrics, Page::Sensors, Page::Shortcuts, Page::Laptop] {
+            a.page = p;
+            let _ = a.update(Message::Hotkey(Key::Character("/".into()), Modifiers::empty()));
+        }
+    }
+
+    #[test]
+    fn while_recording_a_shortcut_the_window_keys_stay_out_of_the_way() {
+        use iced::keyboard::{key::Named, Key, Modifiers};
+        let mut a = app();
+        let _ = a.update(Message::KbLoaded(Box::new(kb_loaded(true, true))));
+        let _ = a.update(Message::KbEdit("cpu-boost-toggle".into()));
+        let _ = a.update(Message::KbRecord);
+        // Ctrl+3 would switch pages, but now it is the shortcut being recorded.
+        let _ = a.update(Message::Hotkey(Key::Character("3".into()), Modifiers::CTRL));
+        assert_eq!(a.kb.edit.as_ref().unwrap().keys, "CTRL + 3");
+        assert_eq!(a.page, Page::Controls, "the page did not change");
+        // And Escape ends the recording rather than closing the editor.
+        let _ = a.update(Message::KbRecord);
+        let _ = a.update(Message::Hotkey(Key::Named(Named::Escape), Modifiers::empty()));
+        assert!(!a.kb.recording && a.kb.edit.is_some());
+    }
+
+    #[test]
+    fn the_page_and_pins_are_remembered_and_restored() {
+        let dir = std::env::temp_dir().join(format!("ideapad-gui-remember-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let file = super::ui_state::path(&dir);
+        let mut a = app();
+        a.state_path = Some(file.clone());
+        let _ = a.update(Message::Page(Page::Shortcuts));
+        let _ = a.update(Message::Pin("BAT0 charge".into()));
+        let _ = a.update(Message::Pin("cpu0 frequency".into()));
+        let _ = a.update(Message::Pin("BAT0 charge".into())); // unpinned again
+        let saved = super::ui_state::load(&file);
+        assert_eq!(saved.page.as_deref(), Some("shortcuts"));
+        assert_eq!(saved.pins, Some(vec!["cpu0 frequency".to_string()]));
+        // A later run starts from that, and does not put the default pins back.
+        let mut b = app();
+        b.apply_saved(&saved);
+        assert_eq!(b.pins, vec!["cpu0 frequency".to_string()]);
+        let _ = b.update(Message::Collected(intel_report()));
+        assert_eq!(b.pins, vec!["cpu0 frequency".to_string()], "the saved choice is respected");
+        // Clearing every pin is remembered too.
+        let _ = a.update(Message::Pin("cpu0 frequency".into()));
+        let cleared = super::ui_state::load(&file);
+        let mut c = app();
+        c.apply_saved(&cleared);
+        let _ = c.update(Message::Collected(intel_report()));
+        assert!(c.pins.is_empty(), "an empty list you chose stays empty");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn without_a_state_path_nothing_is_written() {
+        let mut a = app();
+        assert!(a.state_path.is_none(), "tests never touch the real config");
+        let _ = a.update(Message::Page(Page::Metrics));
+        let _ = a.update(Message::Pin("x".into()));
+    }
+
+    #[test]
+    fn a_preset_that_turns_on_conservation_asks_first_and_can_be_declined() {
+        let mut a = app();
+        // The built-in "Docked at desk" turns conservation mode on.
+        assert!(a.presets.iter().any(|p| p.0 == "Docked at desk" && super::feedback::preset_needs_confirmation(&p.2)));
+        let _ = a.update(Message::Preset("Docked at desk".into()));
+        let c = a.confirm.clone().expect("it asks before applying");
+        assert!(c.title.contains("Docked at desk") && c.body.contains("conservation"));
+        assert!(!a.busy && a.status.is_empty(), "nothing was applied or announced");
+        let _ = a.view(); // the confirmation card renders
+        let _ = a.update(Message::ConfirmNo);
+        assert!(a.confirm.is_none() && !a.busy);
+        // A preset that does not touch conservation goes straight through (here: no daemon, so nothing starts).
+        let _ = a.update(Message::Preset("Heavy build / Compute".into()));
+        assert!(a.confirm.is_none(), "no question for an ordinary preset");
+    }
+
+    #[test]
+    fn confirming_hands_over_to_the_apply_step() {
+        let mut a = app();
+        let _ = a.update(Message::Preset("Docked at desk".into()));
+        assert!(a.confirm.is_some());
+        let _ = a.update(Message::ConfirmYes);
+        assert!(a.confirm.is_none(), "the question is closed once answered");
+        // (There is no daemon in tests, so the apply step itself does nothing further.)
+        assert!(!a.busy);
+        let _ = a.update(Message::ConfirmYes); // answering with nothing open is harmless
+    }
+
+    #[test]
+    fn undo_and_dismiss_of_a_toast_that_is_gone_do_nothing() {
+        let mut a = app();
+        let _ = a.update(Message::Undo(42));
+        let _ = a.update(Message::ToastDismiss(42));
+        assert!(!a.busy && a.toasts.is_empty());
+        a.pending_undo = Some(("cpu-boost".into(), "on".into()));
         a.status = "cpu-boost: on → off".into();
         a.sync_animations();
-        assert!(a.animating(std::time::Instant::now()));
-        let before = a.status_anim.interpolate_with(|v| v, a.now);
-        a.now += Duration::from_secs(2);
-        assert!(before < a.status_anim.interpolate_with(|v| v, a.now));
+        let id = a.toasts.all()[0].id;
+        let _ = a.view();
+        let _ = a.update(Message::Undo(id)); // no daemon: the toast is consumed, nothing is sent
+        assert!(a.toasts.is_empty());
+    }
+
+    #[test]
+    fn a_new_status_sentence_becomes_a_toast_and_a_change_offers_undo() {
+        let mut a = app();
+        a.status = "Waiting for authorization…".into();
+        a.sync_animations();
+        assert_eq!(a.toasts.all().len(), 1);
+        a.pending_undo = Some(("cpu-boost".into(), "on".into()));
+        a.status = "cpu-boost: on → off".into();
+        a.sync_animations();
+        assert_eq!(a.toasts.all().len(), 1, "the outcome replaced the waiting toast");
+        assert!(a.toasts.all()[0].undo.is_some());
+        assert!(a.pending_undo.is_none(), "an undo belongs to one toast");
+        a.sync_animations();
+        assert_eq!(a.toasts.all().len(), 1, "an unchanged status does not make another toast");
+        let _ = a.view();
     }
 
     fn intel_report() -> super::Report {
