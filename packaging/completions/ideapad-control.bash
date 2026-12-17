@@ -19,7 +19,7 @@ _ideapad_control_names() {
 _ideapad_control() {
     local cur=${COMP_WORDS[COMP_CWORD]} prev=${COMP_WORDS[COMP_CWORD-1]}
     local cmds="status report doctor controls set toggle cycle keybinds auto saver preset insights history"
-    local opts="--json --csv --window --dry-run --force --name --direct --bus --root --help"
+    local opts="--json --csv --window --dry-run --force --details --name --direct --bus --root --help"
     local controls="conservation profile charge-type cpu-boost kbd-backlight fn-lock usb-charging"
     local i cmd="" cmd_at=0
 

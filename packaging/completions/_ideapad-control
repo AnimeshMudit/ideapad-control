@@ -38,6 +38,7 @@ _ideapad_control() {
         '--dry-run[show what would change, change nothing]' \
         '--force[take over a key combination another bind uses]' \
         '--name[name for a custom shortcut]:name: ' \
+        '--details[show the technical detail under each shortcut]' \
         '--direct[do not use the daemon]' \
         '--bus[which D-Bus bus]:bus:(system session)' \
         '--root[use a fake sysfs tree (testing)]:directory:_files -/' \
