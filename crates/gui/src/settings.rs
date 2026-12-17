@@ -1,0 +1,147 @@
+//! The Settings page: this laptop, the health checks, the window's keys, what it remembers, and about.
+
+use crate::daemon_help::checks_list;
+use crate::theme::{self, FAINT, GREEN, MUTED, TEXT};
+use crate::{panel, summary_row, App, Layout, Message};
+use iced::widget::{button, column, row, space, text};
+use iced::{Alignment, Element, Length};
+
+/// A control's name as a person would say it (the daemon's ids are for programs).
+pub fn control_label(id: &str) -> String {
+    match id {
+        "conservation" => "Battery conservation mode",
+        "profile" => "Power profile",
+        "charge-type" => "Charging mode",
+        "cpu-boost" => "CPU boost",
+        "kbd-backlight" => "Keyboard backlight",
+        "fn-lock" => "Fn lock",
+        "usb-charging" => "Always-on USB charging",
+        other => return other.replace(['-', '_'], " "),
+    }
+    .to_string()
+}
+
+pub const KEYS: [(&str, &str); 4] = [
+    ("Ctrl + 1 … 5", "Switch between the five pages"),
+    ("/", "Jump to the filter box (Insights readings and Shortcuts)"),
+    ("Esc", "Close what is open: a question, an editor, the checks, the notices"),
+    ("Ctrl + 1 … 5 while recording", "Recorded as the shortcut instead (Esc stops recording)"),
+];
+
+impl App {
+    pub fn settings_page(&self, lay: Layout) -> Element<'_, Message> {
+        let title = column![
+            text("Settings").size(theme::ty::TITLE),
+            text("Health checks, this laptop, the window's keys, and what it remembers.").size(theme::ty::SMALL).color(MUTED),
+        ]
+        .spacing(4);
+        let top: Element<'_, Message> = if lay.two_columns() {
+            row![column![self.settings_checks(lay)].width(Length::FillPortion(1)), column![self.settings_about(), self.settings_keys(), self.settings_state()].spacing(16).width(Length::FillPortion(1))].spacing(16).into()
+        } else {
+            column![self.settings_checks(lay), self.settings_about(), self.settings_keys(), self.settings_state()].spacing(16).into()
+        };
+        column![title, top, self.laptop_section(lay)].spacing(18).into()
+    }
+
+    fn settings_checks(&self, lay: Layout) -> Element<'_, Message> {
+        let run = button(text(if self.diag_busy { "Checking…" } else { "Run the checks" }).size(theme::ty::SMALL)).padding([7, 14]).style(theme::chip_button(false));
+        let run = if self.diag_busy { run } else { run.on_press(Message::Diagnose) };
+        let mut body = column![lay.head("Health checks", "Is everything installed, running and allowed to do its job? The same checks as `ideapad-control doctor`.", run.into())].spacing(12);
+        match &self.diag {
+            Some(checks) => body = body.push(checks_list(checks)),
+            None => body = body.push(text("Not run yet.").size(theme::ty::SMALL).color(FAINT)),
+        }
+        panel(body)
+    }
+
+    fn settings_about(&self) -> Element<'_, Message> {
+        panel(
+            column![
+                text("About").size(theme::ty::HEADING),
+                summary_row("Version", env!("CARGO_PKG_VERSION").to_string(), TEXT),
+                summary_row("Licence", "MIT".to_string(), TEXT),
+                summary_row("Project", "github.com/AnimeshMudit/ideapad-control".to_string(), TEXT),
+                summary_row("Settings kept by the service", "/var/lib/ideapad-control".to_string(), TEXT),
+                summary_row("Kept by this window", "~/.config/ideapad-control".to_string(), TEXT),
+                text("Not affiliated with Lenovo or AMD. It only talks to standard Linux kernel interfaces.").size(theme::ty::SMALL).color(MUTED),
+            ]
+            .spacing(10),
+        )
+    }
+
+    fn settings_keys(&self) -> Element<'_, Message> {
+        let mut c = column![text("Keys in this window").size(theme::ty::HEADING)].spacing(10);
+        for (k, what) in KEYS.iter().take(3) {
+            c = c.push(row![text(*k).size(theme::ty::SMALL).font(theme::MONO).width(Length::Fixed(110.0)), text(*what).size(theme::ty::SMALL).color(MUTED).width(Length::Fill)].spacing(10));
+        }
+        c = c.push(text("Shortcuts for the laptop itself (profile, CPU boost, backlight…) are set on the Shortcuts page.").size(theme::ty::SMALL).color(MUTED));
+        panel(c)
+    }
+
+    fn settings_state(&self) -> Element<'_, Message> {
+        let forget = button(text("Forget").size(theme::ty::SMALL)).padding([7, 14]).style(theme::ghost).on_press(Message::ForgetState);
+        panel(
+            row![
+                column![
+                    text("Remembered").size(theme::ty::HEADING),
+                    text("The window reopens on the page you were on, with the readings you pinned. Forgetting puts the pins back to the defaults.").size(theme::ty::SMALL).color(MUTED),
+                ]
+                .spacing(4)
+                .width(Length::Fill),
+                space::horizontal().width(8),
+                forget,
+            ]
+            .align_y(Alignment::Center),
+        )
+    }
+
+    /// What this laptop is and which controls it supports (never serial numbers).
+    fn laptop_section(&self, lay: Layout) -> Element<'_, Message> {
+        let title = column![
+            text("This laptop").size(theme::ty::HEADING + 3.0),
+            text("What this machine is, and which controls it supports. Serial numbers are never shown.").size(theme::ty::SMALL).color(MUTED),
+        ]
+        .spacing(4);
+        let group = |name: &'static str| -> Element<'_, Message> {
+            let mut rows = column![text(name).size(theme::ty::HEADING)].spacing(12);
+            for r in self.info.iter().filter(|r| r.group == name) {
+                rows = rows.push(summary_row(r.label, r.value.clone(), TEXT));
+            }
+            panel(rows)
+        };
+        let mut controls = column![
+            text("Supported controls").size(theme::ty::HEADING),
+            text("A control is offered only if this laptop's kernel exposes it.").size(theme::ty::SMALL).color(MUTED),
+        ]
+        .spacing(12);
+        if self.controls.is_empty() {
+            controls = controls.push(text("Start the daemon to see this list.").size(theme::ty::SMALL).color(FAINT));
+        }
+        for c in &self.controls {
+            let (word, color) = if c.4 { ("available", GREEN) } else { ("not exposed", FAINT) };
+            controls = controls.push(summary_row(control_label(&c.0), word.to_string(), color));
+        }
+        let left = column![group("Laptop"), group("System"), group("Battery")].spacing(16).width(Length::FillPortion(1));
+        let right = column![panel(controls), group("Drivers")].spacing(16).width(Length::FillPortion(1));
+        let body: Element<'_, Message> = if lay.two_columns() { row![left, right].spacing(16).into() } else { column![left, right].spacing(16).into() };
+        column![title, body].spacing(14).into()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn controls_have_names_a_person_would_use() {
+        for (id, want) in [("kbd-backlight", "Keyboard backlight"), ("charge-type", "Charging mode"), ("conservation", "Battery conservation mode"), ("cpu-boost", "CPU boost"), ("usb-charging", "Always-on USB charging")] {
+            assert_eq!(control_label(id), want);
+        }
+        assert_eq!(control_label("some-new_control"), "some new control", "an unknown id is at least made readable");
+    }
+
+    #[test]
+    fn the_keys_listed_are_the_ones_the_window_handles() {
+        assert!(KEYS.iter().any(|(k, _)| k.starts_with("Ctrl")) && KEYS.iter().any(|(k, _)| *k == "/") && KEYS.iter().any(|(k, _)| *k == "Esc"));
+    }
+}

@@ -24,6 +24,7 @@ mod theme;
 mod daemon_help;
 mod feedback;
 mod hotkeys;
+mod settings;
 mod shortcuts;
 mod ui_state;
 
@@ -232,6 +233,8 @@ enum Message {
     PresetDeleted(Result<String, String>),
     /// Show the Insights page, on the charts.
     OpenCharts,
+    /// Settings: forget the remembered page and pins.
+    ForgetState,
     /// Switch between the charts and the readings on the Insights page.
     InsightsView(InsightsView),
     /// Put a control back to what it was (the Undo on a toast).
@@ -646,6 +649,15 @@ impl App {
                     },
                     None => Task::none(),
                 }
+            }
+            Message::ForgetState => {
+                self.pins.clear();
+                self.pins_seeded = false; // the defaults come back with the next reading
+                if let Some(path) = &self.state_path {
+                    let _ = std::fs::remove_file(path);
+                }
+                self.status = "Forgot the remembered page and pins".into();
+                Task::none()
             }
             Message::OpenCharts => {
                 self.insights = InsightsView::Charts;
@@ -1109,7 +1121,7 @@ impl App {
             Page::Controls => self.controls_page(lay),
             Page::Insights => self.insights_page(lay),
             Page::Shortcuts => self.shortcuts_page(),
-            Page::Settings => self.laptop_page(),
+            Page::Settings => self.settings_page(lay),
         };
         let t = self.page_anim.interpolate_with(|v| v, self.now);
         let padding = Padding { top: 22.0 + (1.0 - t) * 10.0, right: 24.0, bottom: 22.0, left: 24.0 };
@@ -1474,38 +1486,6 @@ impl App {
 
     // ------------------------------------------------------------ this laptop
 
-    fn laptop_page(&self) -> Element<'_, Message> {
-        let title = column![
-            text("This laptop").size(theme::ty::TITLE),
-            text("What this machine is, and which controls it supports. Serial numbers are never shown.").size(theme::ty::SMALL).color(MUTED),
-        ]
-        .spacing(4);
-
-        let group = |name: &'static str| -> Element<'_, Message> {
-            let mut rows = column![text(name).size(theme::ty::HEADING)].spacing(12);
-            for r in self.info.iter().filter(|r| r.group == name) {
-                rows = rows.push(summary_row(r.label, r.value.clone(), TEXT));
-            }
-            panel(rows)
-        };
-
-        let mut controls = column![
-            text("Supported controls").size(theme::ty::HEADING),
-            text("A control is offered only if this laptop's kernel exposes it.").size(theme::ty::SMALL).color(MUTED),
-        ]
-        .spacing(12);
-        if self.controls.is_empty() {
-            controls = controls.push(text("Start the daemon to see this list.").size(theme::ty::SMALL).color(FAINT));
-        }
-        for c in &self.controls {
-            let (word, color) = if c.4 { ("available", GREEN) } else { ("not exposed", FAINT) };
-            controls = controls.push(summary_row(&c.0, word.to_string(), color));
-        }
-
-        let left = column![group("Laptop"), group("System"), group("Battery")].spacing(16).width(Length::FillPortion(1));
-        let right = column![panel(controls), group("Drivers")].spacing(16).width(Length::FillPortion(1));
-        column![title, row![left, right].spacing(16)].spacing(18).into()
-    }
 
     // ------------------------------------------------------------ metrics
 
@@ -1970,7 +1950,7 @@ fn metric_card<'a>(title: &'a str, value: String, sub: String, sub_color: Color,
     .into()
 }
 
-fn summary_row<'a>(label: &'a str, value: String, color: Color) -> Element<'a, Message> {
+fn summary_row<'a>(label: impl iced::widget::text::IntoFragment<'a>, value: String, color: Color) -> Element<'a, Message> {
     column![
         container(space::vertical()).width(Length::Fill).height(1).style(theme::line),
         row![text(label).size(theme::ty::SMALL).font(MONO).color(MUTED), space::horizontal(), text(value).size(theme::ty::SMALL).font(MONO).color(color)],
@@ -2173,6 +2153,24 @@ mod tests {
         assert!(a.diag.is_none());
         let _ = a.update(Message::CopyFix);
         assert!(a.status.contains("Copied"));
+    }
+
+    #[test]
+    fn forgetting_resets_the_pins_to_the_defaults_and_removes_the_file() {
+        let dir = std::env::temp_dir().join(format!("ideapad-gui-forget-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let file = super::ui_state::path(&dir);
+        let mut a = app();
+        a.state_path = Some(file.clone());
+        let _ = a.update(Message::Pin("cpu0 frequency".into()));
+        assert!(file.exists());
+        let _ = a.update(Message::ForgetState);
+        assert!(!file.exists(), "the remembered file is gone");
+        assert!(a.pins.is_empty() && !a.pins_seeded, "pins are cleared, ready to be re-seeded");
+        let _ = a.update(Message::Collected(intel_report()));
+        assert_eq!(a.pins[0], "BAT1 charge", "the defaults came back with the next reading");
+        assert!(a.status.contains("Forgot"));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

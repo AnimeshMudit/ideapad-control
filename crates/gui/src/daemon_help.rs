@@ -15,10 +15,13 @@ use ideapad_control_core::Sysfs;
 /// The command that fixes the common case: installed but stopped, or not enabled.
 pub const START_COMMAND: &str = "sudo systemctl enable --now ideapad-controld.service";
 
-/// Run the checks off the UI thread.
-pub fn diagnose() -> Task<Message> {
+/// Run the checks off the UI thread. `reachable`: whether this window currently talks to the daemon.
+pub fn diagnose(reachable: bool) -> Task<Message> {
     Task::perform(
-        blocking(|| doctor::diagnose(&Sysfs::system(), &SystemRunner, &Daemon::Unreachable("this window could not reach it".into()), &all_controls())),
+        blocking(move || {
+            let daemon = if reachable { Daemon::Reachable } else { Daemon::Unreachable("this window could not reach it".into()) };
+            doctor::diagnose(&Sysfs::system(), &SystemRunner, &daemon, &all_controls())
+        }),
         Message::Diagnosed,
     )
 }
@@ -65,7 +68,7 @@ impl App {
                     return Task::none();
                 }
                 self.diag_busy = true;
-                diagnose()
+                diagnose(self.client.is_some())
             }
             Message::Diagnosed(checks) => {
                 self.diag_busy = false;
@@ -85,7 +88,7 @@ impl App {
     }
 }
 
-fn checks_list(checks: &[Check]) -> Element<'_, Message> {
+pub fn checks_list(checks: &[Check]) -> Element<'_, Message> {
     let mut rows = column![].spacing(8);
     for c in checks {
         let (mark, color) = match c.level {
