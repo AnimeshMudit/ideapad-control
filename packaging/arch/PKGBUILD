@@ -1,6 +1,6 @@
 # Maintainer: Animesh Mudit
 pkgname=ideapad-control
-pkgver=0.1.5
+pkgver=0.1.6
 pkgrel=1
 pkgdesc='Hardware control panel for Lenovo IdeaPad laptops (power profile, battery limits, history)'
 arch=('x86_64')
@@ -61,6 +61,13 @@ package() {
     "$pkgdir/usr/share/dbus-1/system.d/org.ideapadcontrol.Daemon1.conf"
   install -Dm644 packaging/org.ideapadcontrol.policy \
     "$pkgdir/usr/share/polkit-1/actions/org.ideapadcontrol.policy"
+
+  install -Dm644 packaging/completions/ideapad-control.bash \
+    "$pkgdir/usr/share/bash-completion/completions/ideapad-control"
+  install -Dm644 packaging/completions/_ideapad-control \
+    "$pkgdir/usr/share/zsh/site-functions/_ideapad-control"
+  install -Dm644 packaging/completions/ideapad-control.fish \
+    "$pkgdir/usr/share/fish/vendor_completions.d/ideapad-control.fish"
 
   install -Dm644 LICENSE "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
   install -Dm644 README.md "$pkgdir/usr/share/doc/$pkgname/README.md"

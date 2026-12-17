@@ -1325,7 +1325,7 @@ dependencies = [
 
 [[package]]
 name = "ideapad-control"
-version = "0.1.5"
+version = "0.1.6"
 dependencies = [
  "ideapad-control-client",
  "ideapad-control-core",
@@ -1333,18 +1333,18 @@ dependencies = [
 
 [[package]]
 name = "ideapad-control-client"
-version = "0.1.5"
+version = "0.1.6"
 dependencies = [
  "zbus 6.6.0",
 ]
 
 [[package]]
 name = "ideapad-control-core"
-version = "0.1.5"
+version = "0.1.6"
 
 [[package]]
 name = "ideapad-control-gui"
-version = "0.1.5"
+version = "0.1.6"
 dependencies = [
  "iced",
  "ideapad-control-client",
@@ -1353,7 +1353,7 @@ dependencies = [
 
 [[package]]
 name = "ideapad-controld"
-version = "0.1.5"
+version = "0.1.6"
 dependencies = [
  "futures-lite",
  "ideapad-control-core",
