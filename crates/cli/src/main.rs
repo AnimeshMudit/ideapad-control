@@ -1,3 +1,23 @@
+// Rust ignores SIGPIPE, so a plain println! panics when the reader goes away (`... | head`). These
+// shadow the std macros for this crate: a closed pipe just ends the program quietly.
+macro_rules! println {
+    () => { println!("") };
+    ($($arg:tt)*) => {{
+        use std::io::Write as _;
+        if writeln!(std::io::stdout(), $($arg)*).is_err() {
+            std::process::exit(0);
+        }
+    }};
+}
+macro_rules! print {
+    ($($arg:tt)*) => {{
+        use std::io::Write as _;
+        if write!(std::io::stdout(), $($arg)*).is_err() {
+            std::process::exit(0);
+        }
+    }};
+}
+
 mod keys;
 
 use ideapad_control_client::{Bus, Client};
