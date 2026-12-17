@@ -19,8 +19,7 @@ struct Counter {
     total_us: AtomicU64,
     max_us: AtomicU64,
 }
-const ZERO: Counter = Counter { n: AtomicU64::new(0), total_us: AtomicU64::new(0), max_us: AtomicU64::new(0) };
-static COUNTERS: [Counter; 3] = [ZERO; 3];
+static COUNTERS: [Counter; 3] = [const { Counter { n: AtomicU64::new(0), total_us: AtomicU64::new(0), max_us: AtomicU64::new(0) } }; 3];
 
 fn enabled() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();

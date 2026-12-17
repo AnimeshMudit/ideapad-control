@@ -1,5 +1,7 @@
 # IdeaPad Control
 
+[![CI](https://github.com/AnimeshMudit/ideapad-control/actions/workflows/ci.yml/badge.svg)](https://github.com/AnimeshMudit/ideapad-control/actions/workflows/ci.yml)
+
 A hardware control panel for Lenovo IdeaPad laptops on Linux, written in Rust.
 It covers the everyday things Lenovo Vantage does on Windows: power profile,
 battery charging limits, CPU boost, keyboard backlight, Fn lock and USB charging, an **auto power mode** that maxes everything out while plugged in,

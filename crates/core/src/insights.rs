@@ -62,7 +62,7 @@ impl Totals {
 }
 
 /// Rows whose hour starts within the last `window_secs` (the current, partial hour included).
-fn within<'a>(rows: &'a [UsageRow], now: u64, window_secs: u64) -> impl Iterator<Item = &'a UsageRow> {
+fn within(rows: &[UsageRow], now: u64, window_secs: u64) -> impl Iterator<Item = &UsageRow> {
     let from = now.saturating_sub(window_secs);
     rows.iter().filter(move |r| r.hour + HOUR > from && r.hour <= now)
 }

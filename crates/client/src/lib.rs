@@ -57,23 +57,6 @@ fn strip_dbus_prefix(text: &str) -> &str {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::strip_dbus_prefix;
-
-    #[test]
-    fn strips_standard_dbus_error_prefix() {
-        assert_eq!(strip_dbus_prefix("org.freedesktop.DBus.Error.InvalidArgs: 'x' is bad"), "'x' is bad");
-        assert_eq!(strip_dbus_prefix("org.freedesktop.DBus.Error.AccessDenied: not authorized"), "not authorized");
-    }
-
-    #[test]
-    fn leaves_other_text_alone() {
-        assert_eq!(strip_dbus_prefix("connection refused"), "connection refused");
-        assert_eq!(strip_dbus_prefix("org.example.Other: keep me"), "org.example.Other: keep me");
-    }
-}
-
 impl Client {
     /// `None` if the bus is unreachable or no daemon owns the name,
     /// in which case the caller falls back to acting directly.
@@ -161,5 +144,22 @@ impl Client {
     /// Turn auto power mode on or off. Needs authorisation. Returns the new status.
     pub fn auto_set(&self, enabled: bool) -> Result<AutoRow, String> {
         block_on(self.proxy.call("AutoSet", &(enabled,))).map_err(err_text)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::strip_dbus_prefix;
+
+    #[test]
+    fn strips_standard_dbus_error_prefix() {
+        assert_eq!(strip_dbus_prefix("org.freedesktop.DBus.Error.InvalidArgs: 'x' is bad"), "'x' is bad");
+        assert_eq!(strip_dbus_prefix("org.freedesktop.DBus.Error.AccessDenied: not authorized"), "not authorized");
+    }
+
+    #[test]
+    fn leaves_other_text_alone() {
+        assert_eq!(strip_dbus_prefix("connection refused"), "connection refused");
+        assert_eq!(strip_dbus_prefix("org.example.Other: keep me"), "org.example.Other: keep me");
     }
 }

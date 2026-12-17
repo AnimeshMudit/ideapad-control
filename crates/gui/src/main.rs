@@ -86,6 +86,9 @@ const WINDOWS: [(&str, u64); 4] = [("15 min", 900), ("1 hour", 3600), ("6 hours"
 /// History is refreshed every this many 2-second ticks.
 const HISTORY_EVERY_TICKS: u32 = 5;
 
+/// Samples, battery-health points, usage rows and the recent discharge draw in watts.
+type HistoryData = (Vec<SampleRow>, Vec<HealthRow>, Vec<UsageTuple>, f64);
+
 #[derive(Debug, Clone)]
 enum Message {
     Tick,
@@ -117,7 +120,7 @@ enum Message {
     PresetDeleted(Result<String, String>),
     Window(u64),
     Page(Page),
-    HistoryLoaded(Result<(Vec<SampleRow>, Vec<HealthRow>, Vec<UsageTuple>, f64), String>),
+    HistoryLoaded(Result<HistoryData, String>),
     Filter(String),
     Group(Option<&'static str>),
     Pin(String),
@@ -326,7 +329,7 @@ impl App {
                 let net = match &self.client {
                     Some(c) => {
                         let controls = Task::batch([Self::load_controls(c), Self::load_auto(c), Self::load_saver(c)]);
-                        if self.ticks % HISTORY_EVERY_TICKS == 0 {
+                        if self.ticks.is_multiple_of(HISTORY_EVERY_TICKS) {
                             Task::batch([controls, Self::load_history(c, self.window), Self::load_presets(c)])
                         } else {
                             controls

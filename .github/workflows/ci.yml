@@ -1,0 +1,69 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+  workflow_dispatch:
+
+# Read-only token: this workflow only builds and tests.
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  RUSTFLAGS: -D warnings
+
+jobs:
+  test:
+    name: Build, lint and test
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust (stable, with clippy)
+        run: |
+          rustup toolchain install stable --profile minimal --component clippy
+          rustup default stable
+          rustc -V
+
+      - uses: Swatinem/rust-cache@v2
+
+      # --locked: fail if Cargo.lock is out of date, so a release cannot ship unpinned dependencies.
+      - name: Clippy
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings
+
+      - name: Test
+        run: cargo test --workspace --locked
+
+      - name: Release build
+        run: cargo build --release --workspace --locked
+
+      # The command line works without the daemon, so it can be smoke-tested here: on a runner with
+      # no IdeaPad it must run, produce a report, and not leak anything identifying.
+      - name: Smoke test the command line
+        run: |
+          ./target/release/ideapad-control --help
+          ./target/release/ideapad-control report | tee report.md
+          head -1 report.md | grep -q "compatibility report"
+          ! grep -qiE 'serial|uuid' report.md
+
+  # The service file's write allow-list must stay valid systemd syntax.
+  unit-file:
+    name: Check the systemd unit
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - name: systemd-analyze verify
+        run: |
+          cp packaging/ideapad-controld.service /tmp/ideapad-controld.service
+          # The binary does not exist on the runner; every other problem would still be reported.
+          systemd-analyze verify /tmp/ideapad-controld.service 2>&1 | tee verify.txt || true
+          ! grep -E 'Unknown (key|lvalue)|Invalid|Failed to parse|bad setting' verify.txt
