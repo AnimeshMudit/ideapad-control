@@ -33,6 +33,8 @@ pub struct Saved {
     pub view: Option<String>,
     /// The first-run tips were dismissed.
     pub tips_done: bool,
+    /// Pages and buttons change instantly instead of fading.
+    pub motion_reduced: bool,
     /// `None`: nothing was ever saved, so the defaults apply. `Some(empty)`: you cleared them.
     pub pins: Option<Vec<String>>,
 }
@@ -62,6 +64,7 @@ pub fn parse(text: &str) -> Saved {
             Some(("view", v)) if VIEW_NAMES.contains(&v) => s.view = Some(v.to_string()),
             Some(("pins", "saved")) => pins_saved = true,
             Some(("tips", "done")) => s.tips_done = true,
+            Some(("motion", "reduced")) => s.motion_reduced = true,
             Some(("pin", v)) if !v.is_empty() && !v.chars().any(char::is_control) && v.chars().count() <= 120 && !pins.iter().any(|p| p == v) && pins.len() < 100 => pins.push(v.to_string()),
             _ => {}
         }
@@ -72,12 +75,15 @@ pub fn parse(text: &str) -> Saved {
     s
 }
 
-pub fn render(page: &str, view: &str, pins: &[String], tips_done: bool) -> String {
-    let mut out = format!("page={page}\nview={view}\npins=saved\n");
-    if tips_done {
+pub fn render(s: &Saved) -> String {
+    let mut out = format!("page={}\nview={}\npins=saved\n", s.page.as_deref().unwrap_or("overview"), s.view.as_deref().unwrap_or("charts"));
+    if s.tips_done {
         out.push_str("tips=done\n");
     }
-    for p in pins.iter().filter(|p| !p.chars().any(char::is_control)) {
+    if s.motion_reduced {
+        out.push_str("motion=reduced\n");
+    }
+    for p in s.pins.iter().flatten().filter(|p| !p.chars().any(char::is_control)) {
         out.push_str(&format!("pin={p}\n"));
     }
     out
@@ -87,12 +93,12 @@ pub fn load(path: &Path) -> Saved {
     std::fs::read_to_string(path).map(|t| parse(&t)).unwrap_or_default()
 }
 
-pub fn save(path: &Path, page: &str, view: &str, pins: &[String], tips_done: bool) -> std::io::Result<()> {
+pub fn save(path: &Path, saved: &Saved) -> std::io::Result<()> {
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir)?;
     }
     let tmp = path.with_extension("tmp");
-    std::fs::write(&tmp, render(page, view, pins, tips_done))?;
+    std::fs::write(&tmp, render(saved))?;
     std::fs::rename(&tmp, path)
 }
 
@@ -109,14 +115,16 @@ mod tests {
     #[test]
     fn what_is_saved_is_what_comes_back() {
         let pins = vec!["BAT0 charge".to_string(), "cpu0 frequency".to_string()];
-        let s = parse(&render("insights", "readings", &pins, true));
-        assert_eq!(s, Saved { page: Some("insights".into()), view: Some("readings".into()), tips_done: true, pins: Some(pins) });
-        assert!(!parse(&render("controls", "charts", &[], false)).tips_done, "tips stay on until dismissed");
+        let saved = Saved { page: Some("insights".into()), view: Some("readings".into()), tips_done: true, motion_reduced: true, pins: Some(pins) };
+        assert_eq!(parse(&render(&saved)), saved);
+        let plain = Saved { page: Some("controls".into()), view: Some("charts".into()), pins: Some(vec![]), ..Default::default() };
+        let back = parse(&render(&plain));
+        assert!(!back.tips_done && !back.motion_reduced, "tips stay on and motion stays full until chosen otherwise");
     }
 
     #[test]
     fn clearing_every_pin_is_remembered_and_is_not_the_same_as_never_saving() {
-        assert_eq!(parse(&render("controls", "charts", &[], false)).pins, Some(vec![]));
+        assert_eq!(parse(&render(&Saved { page: Some("controls".into()), view: None, pins: Some(vec![]), ..Default::default() })).pins, Some(vec![]));
         assert_eq!(parse("page=controls\n").pins, None, "nothing about pins saved: use the defaults");
         assert_eq!(parse("").page, None);
     }
@@ -148,9 +156,10 @@ mod tests {
     fn saving_creates_the_folder_and_replaces_atomically() {
         let d = scratch("save");
         let p = path(&d);
-        save(&p, "controls", "charts", &["a".to_string()], false).unwrap();
-        save(&p, "insights", "readings", &[], true).unwrap();
-        assert_eq!(load(&p), Saved { page: Some("insights".into()), view: Some("readings".into()), tips_done: true, pins: Some(vec![]) });
+        save(&p, &Saved { page: Some("controls".into()), view: Some("charts".into()), pins: Some(vec!["a".to_string()]), ..Default::default() }).unwrap();
+        let second = Saved { page: Some("insights".into()), view: Some("readings".into()), tips_done: true, motion_reduced: false, pins: Some(vec![]) };
+        save(&p, &second).unwrap();
+        assert_eq!(load(&p), second);
         assert!(!p.with_extension("tmp").exists());
         let _ = std::fs::remove_dir_all(&d);
     }

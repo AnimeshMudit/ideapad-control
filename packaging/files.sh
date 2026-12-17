@@ -12,6 +12,7 @@ FILES=(
   "@BIN@/ideapad-controld|/usr/local/bin/ideapad-controld|0755"
   "@BIN@/ideapad-control-gui|/usr/local/bin/ideapad-control-gui|0755"
   "ideapad-control.desktop|/usr/share/applications/ideapad-control.desktop|0644"
+  "ideapad-control.svg|/usr/local/share/icons/hicolor/scalable/apps/ideapad-control.svg|0644"
   "ideapad-controld.service|/etc/systemd/system/ideapad-controld.service|0644"
   "org.ideapadcontrol.Daemon1.conf|/etc/dbus-1/system.d/org.ideapadcontrol.Daemon1.conf|0644"
   "org.ideapadcontrol.policy|/usr/share/polkit-1/actions/org.ideapadcontrol.policy|0644"

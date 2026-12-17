@@ -36,9 +36,9 @@ impl App {
         ]
         .spacing(4);
         let top: Element<'_, Message> = if lay.two_columns() {
-            row![column![self.settings_checks(lay)].width(Length::FillPortion(1)), column![self.settings_about(), self.settings_keys(), self.settings_state()].spacing(16).width(Length::FillPortion(1))].spacing(16).into()
+            row![column![self.settings_checks(lay), self.settings_motion(lay)].spacing(16).width(Length::FillPortion(1)), column![self.settings_about(), self.settings_keys(), self.settings_state()].spacing(16).width(Length::FillPortion(1))].spacing(16).into()
         } else {
-            column![self.settings_checks(lay), self.settings_about(), self.settings_keys(), self.settings_state()].spacing(16).into()
+            column![self.settings_checks(lay), self.settings_motion(lay), self.settings_about(), self.settings_keys(), self.settings_state()].spacing(16).into()
         };
         column![title, top, self.glossary(), self.laptop_section(lay)].spacing(18).into()
     }
@@ -52,6 +52,20 @@ impl App {
             None => body = body.push(text("Not run yet.").size(theme::ty::SMALL).color(FAINT)),
         }
         panel(body)
+    }
+
+    /// Whether pages and buttons fade, or change at once.
+    fn settings_motion(&self, lay: Layout) -> Element<'_, Message> {
+        let buttons: Vec<Element<'_, Message>> = crate::MOTION_CHOICES
+            .iter()
+            .map(|(label, reduced)| {
+                let selected = self.reduce_motion == *reduced;
+                let b = button(text(*label).size(theme::ty::SMALL)).padding([7, 16]).style(theme::segment_glow(self.glow("motion", label, selected)));
+                if selected { b } else { b.on_press(Message::SetMotion(*reduced)) }.into()
+            })
+            .collect();
+        let switch = iced::widget::container(row(buttons).spacing(2)).padding(3).style(theme::inset);
+        panel(lay.head("Motion", "Reduced makes pages and buttons change at once instead of fading and sliding. The window uses no animation while nothing is changing either way.", switch.into()))
     }
 
     fn settings_about(&self) -> Element<'_, Message> {

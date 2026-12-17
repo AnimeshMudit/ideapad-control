@@ -7,7 +7,7 @@
 //! Developer flags (not needed for normal use):
 //!   --session-bus            talk to a dev daemon on the session bus
 //!   --page <controls|metrics|sensors|shortcuts|laptop>   open on that page
-//!   --demo <toasts|confirm|banner|shortcuts-all>   start in a sample state (developer: for screenshots)
+//!   --demo <toasts|confirm|banner|shortcuts-all|clean>   start in a sample state (developer: for screenshots)
 //!   --scale <0.4..3>         draw at this scale (developer: simulate a narrower or wider window)
 //!   --window <seconds>       open the history charts on this window (900, 3600, 21600 or 86400)
 //!   IDEAPAD_PERF=1 (environment)  print update/view/chart-paint timings every ~2 s
@@ -15,6 +15,9 @@
 //!                            raw RGBA frames <file>.0, <file>.1, ... then exit. Captured inside the app,
 //!                            so no other window can ever appear in it. The page stops refreshing while
 //!                            capturing so the frames line up exactly.
+
+/// The window's application id: the basename of the .desktop file, which is how a launcher finds the icon.
+const APP_ID: &str = "ideapad-control";
 
 mod chart;
 mod perf;
@@ -88,7 +91,14 @@ fn main() -> iced::Result {
         .subscription(App::subscription)
         .theme(|_: &App| theme::app())
         .scale_factor(move |_: &App| scale)
-        .window(window::Settings { size: Size::new(1240.0, 820.0), min_size: Some(Size::new(1000.0, 640.0)), ..Default::default() })
+        .window(window::Settings {
+            size: Size::new(1240.0, 820.0),
+            min_size: Some(Size::new(1000.0, 640.0)),
+            // The id launchers and taskbars match to the .desktop file (and so to the icon).
+            #[cfg(target_os = "linux")]
+            platform_specific: window::settings::PlatformSpecific { application_id: APP_ID.to_string(), ..Default::default() },
+            ..Default::default()
+        })
         .run()
 }
 
@@ -124,6 +134,8 @@ fn page_by_name(name: &str) -> Page {
 fn view_by_name(name: &str) -> InsightsView {
     if name == "readings" { InsightsView::Readings } else { InsightsView::Charts }
 }
+
+const MOTION_CHOICES: [(&str, bool); 2] = [("Full", false), ("Reduced", true)];
 
 const INSIGHTS_VIEWS: [(&str, InsightsView); 2] = [("Charts", InsightsView::Charts), ("All readings", InsightsView::Readings)];
 
@@ -252,6 +264,8 @@ enum Message {
     ForgetState,
     /// "Got it" on the first-run tips.
     DismissTips,
+    /// Settings: reduce (true) or restore (false) motion.
+    SetMotion(bool),
     /// Switch between the charts and the readings on the Insights page.
     InsightsView(InsightsView),
     /// Put a control back to what it was (the Undo on a toast).
@@ -378,6 +392,8 @@ struct App {
     insights: InsightsView,
     /// The first-run tips on the Overview have been dismissed.
     tips_done: bool,
+    /// Pages and buttons change instantly instead of fading and sliding.
+    reduce_motion: bool,
 }
 
 fn unix_now() -> f64 {
@@ -397,13 +413,21 @@ impl App {
     /// Write the page and pins to disk (best effort; nothing happens without a state path).
     fn remember(&self) {
         if let Some(path) = &self.state_path {
-            let _ = ui_state::save(path, ui_state::PAGE_NAMES[self.page as usize], ui_state::VIEW_NAMES[self.insights as usize], &self.pins, self.tips_done);
+            let saved = ui_state::Saved {
+                page: Some(ui_state::PAGE_NAMES[self.page as usize].to_string()),
+                view: Some(ui_state::VIEW_NAMES[self.insights as usize].to_string()),
+                tips_done: self.tips_done,
+                motion_reduced: self.reduce_motion,
+                pins: Some(self.pins.clone()),
+            };
+            let _ = ui_state::save(path, &saved);
         }
     }
 
     /// Apply what was remembered from the last run.
     fn apply_saved(&mut self, saved: &ui_state::Saved) {
         self.tips_done = saved.tips_done;
+        self.reduce_motion = saved.motion_reduced;
         if let Some(pins) = &saved.pins {
             self.pins = pins.clone();
             self.pins_seeded = true; // the saved list (even an empty one) is what you chose
@@ -421,6 +445,8 @@ impl App {
                 self.toasts.push("Not changed: authorization was cancelled", None, now);
             }
             Some("shortcuts-all") => self.kb.view = shortcuts::KbView::All,
+            // A used window: the first-run tips are already dismissed (for README screenshots).
+            Some("clean") => self.tips_done = true,
             Some("confirm") => {
                 self.confirm = Some(feedback::Confirm {
                     title: "Apply \"Docked at desk\"?".into(),
@@ -491,6 +517,7 @@ impl App {
             state_path: None,
             insights: InsightsView::Charts,
             tips_done: false,
+            reduce_motion: false,
         };
         // Remember the page and pins between runs (not in tests or developer screenshots).
         #[cfg(not(test))]
@@ -673,6 +700,14 @@ impl App {
                     None => Task::none(),
                 }
             }
+            Message::SetMotion(reduced) => {
+                self.reduce_motion = reduced;
+                // Settle everything where it is going now rather than finishing a fade that was started.
+                self.glows.clear();
+                self.page_anim = Animation::new(1.0).quick().easing(Easing::EaseOutCubic);
+                self.remember();
+                Task::none()
+            }
             Message::DismissTips => {
                 self.tips_done = true;
                 self.remember();
@@ -724,7 +759,7 @@ impl App {
             Message::Page(p) => {
                 self.page = p;
                 let at = Instant::now();
-                self.page_anim = Animation::new(0.0).quick().easing(Easing::EaseOutCubic).go(1.0, at);
+                self.page_anim = if self.reduce_motion { Animation::new(1.0).quick().easing(Easing::EaseOutCubic) } else { Animation::new(0.0).quick().easing(Easing::EaseOutCubic).go(1.0, at) };
                 self.now = at;
                 self.remember();
                 if p == Page::Shortcuts { Self::kb_load() } else { Task::none() }
@@ -1025,9 +1060,14 @@ impl App {
 
     /// Point a highlight at its new target; it only animates when the target changed.
     fn aim(&mut self, group: &str, key: &str, selected: bool, at: Instant) {
+        let reduced = self.reduce_motion;
         let a = self.glows.entry(format!("{group}:{key}")).or_insert_with(|| Animation::new(selected).quick().easing(Easing::EaseOutCubic));
         if a.value() != selected {
-            a.go_mut(selected, at);
+            if reduced {
+                *a = Animation::new(selected).quick().easing(Easing::EaseOutCubic); // jump: no fade
+            } else {
+                a.go_mut(selected, at);
+            }
         }
     }
 
@@ -1044,6 +1084,9 @@ impl App {
         }
         for (label, view) in INSIGHTS_VIEWS {
             self.aim("insights", label, self.insights == view, at);
+        }
+        for (label, reduced) in MOTION_CHOICES {
+            self.aim("motion", label, self.reduce_motion == reduced, at);
         }
         let rows: Vec<(String, Vec<String>, String)> = self.controls.iter().map(|c| (c.0.clone(), c.2.clone(), c.3.clone())).collect();
         for (id, allowed, current) in rows {
@@ -2280,6 +2323,72 @@ mod tests {
         }
         assert_eq!(page_by_name("nonsense"), Page::Overview, "an unknown name opens the home page");
         assert_eq!(view_by_name("nonsense"), InsightsView::Charts);
+    }
+
+    #[test]
+    fn reduced_motion_changes_things_at_once_and_full_motion_still_fades() {
+        let now = std::time::Instant::now();
+        // Full motion (the default): a page change animates, and so does a control change.
+        let mut a = app();
+        assert!(!a.reduce_motion);
+        let _ = a.update(Message::Page(Page::Insights));
+        assert!(a.animating(now), "the page fades in");
+        let mut c = app();
+        c.controls = vec![row("cpu-boost", &["on", "off"], "on")];
+        c.sync_animations();
+        c.controls[0].3 = "off".into();
+        c.sync_animations();
+        assert!(c.animating(std::time::Instant::now()), "the switch slides");
+        // Reduced: the same two changes are immediate.
+        let mut b = app();
+        b.controls = vec![row("cpu-boost", &["on", "off"], "on")];
+        b.sync_animations();
+        let _ = b.update(Message::SetMotion(true));
+        let _ = b.update(Message::Page(Page::Insights));
+        assert!(!b.animating(std::time::Instant::now()), "no page transition");
+        b.controls[0].3 = "off".into();
+        b.sync_animations();
+        assert!(!b.animating(std::time::Instant::now()), "no switch slide");
+        assert_eq!(b.glow("sw", "cpu-boost", false), 0.0, "it simply shows the new state");
+        // Turning it back on restores the fades.
+        let _ = b.update(Message::SetMotion(false));
+        let _ = b.update(Message::Page(Page::Controls));
+        assert!(b.animating(std::time::Instant::now()));
+    }
+
+    #[test]
+    fn the_motion_choice_is_remembered() {
+        let dir = std::env::temp_dir().join(format!("ideapad-gui-motion-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let file = super::ui_state::path(&dir);
+        let mut a = app();
+        a.state_path = Some(file.clone());
+        let _ = a.update(Message::SetMotion(true));
+        assert!(super::ui_state::load(&file).motion_reduced);
+        let mut b = app();
+        b.apply_saved(&super::ui_state::load(&file));
+        assert!(b.reduce_motion, "the next run starts reduced");
+        let _ = b.view_at(super::Layout { width: 740.0 }); // and the Settings page that offers it renders
+        b.page = Page::Settings;
+        let _ = b.view_at(super::Layout { width: 740.0 });
+        let _ = b.view_at(super::Layout { width: 1240.0 });
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_icon_the_desktop_entry_and_the_window_agree() {
+        let desktop = include_str!("../../../packaging/ideapad-control.desktop");
+        let value = |key: &str| desktop.lines().find_map(|l| l.strip_prefix(&format!("{key}="))).unwrap_or_default().to_string();
+        assert_eq!(value("Icon"), super::APP_ID, "the entry names our own icon, not a generic one");
+        assert_eq!(value("StartupWMClass"), super::APP_ID, "windows are matched to the entry by this");
+        assert_eq!(value("Exec"), "/usr/local/bin/ideapad-control-gui");
+        assert!(!value("Comment").to_lowercase().contains("gpu"), "it must not claim to control the graphics chip");
+        // The icon file exists, is the same amber square and dark bolt as the logo, and the installer ships it under that name.
+        let svg = include_str!("../../../packaging/ideapad-control.svg");
+        assert!(svg.contains("viewBox=\"0 0 128 128\"") && svg.contains("#f5a312") && svg.contains("#1c1405"), "same colours as the in-app logo");
+        assert_eq!(svg.matches("<polygon").count(), 1);
+        let files = include_str!("../../../packaging/files.sh");
+        assert!(files.contains("ideapad-control.svg|/usr/local/share/icons/hicolor/scalable/apps/ideapad-control.svg"), "the installer places the icon where launchers look");
     }
 
     #[test]

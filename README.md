@@ -19,19 +19,28 @@ simulated machines. Please report what you find.
 
 ## Screenshots
 
-Full-page captures from a real run on the tested machine (15-minute history window).
+Captured by the app itself from a real run on the tested machine, at the width a window gets when
+tiled next to another one (about 740 px; the layout adapts from about 500 px up).
 
-**Controls**
+**Overview**: how the laptop is doing and the things you do most.
+
+![Overview page](docs/screenshots/overview.png)
+
+**Controls**: every setting, with a "?" that explains it in plain words.
 
 ![Controls page](docs/screenshots/controls.png)
 
-**Metrics**
+**Insights**: charts of temperature, power and charge (or every reading, behind a switch).
 
-![Metrics page](docs/screenshots/metrics.png)
+![Insights page](docs/screenshots/insights.png)
 
-**Sensors**
+**Shortcuts**: put this app's actions, or any command, on a key in Hyprland.
 
-![Sensors page](docs/screenshots/sensors.png)
+![Shortcuts page](docs/screenshots/shortcuts.png)
+
+**Settings**: health checks, reduced motion, the window's keys, a glossary, and details of this laptop.
+
+![Settings page](docs/screenshots/settings.png)
 
 ## What it does
 
@@ -320,6 +329,10 @@ about, the window's keys, what it remembers, and the details of this laptop).
   say what to do ("You did not authorize the change, or the authorization window was closed"),
   not what the program saw. The first time you open the window a short card on the Overview points
   out the useful things; "Got it" hides it for good (Settings, Forget, brings it back).
+- **Motion:** pages and buttons fade and slide a little; Settings has a Reduced option that makes
+  them change at once. Nothing animates while nothing is changing.
+- **Icon:** the app has its own icon (`packaging/ideapad-control.svg`, the same bolt as the logo in the
+  window), installed with the app and matched to its window by the application id.
 - **Narrow windows:** the layout adapts, down to about 500 px wide, because tiled windows are often
   half a screen.
 

@@ -68,3 +68,17 @@ tertiary); every size is a named step of `theme::ty`.
 - First-run tips on the Overview, dismissible and remembered.
 - Verified by tests (339) and screenshots (tips card, "?" marks, renamed tiles, Capacity card, glossary). Hover itself
   cannot be captured by the screenshot tool, so the hover cards were not seen; the glossary shows the same text.
+
+## Phase 5 result
+- The app has its own icon (an SVG of the amber bolt used in the window), the desktop entry points at it and its
+  description no longer claims to control the GPU, and the window announces the same application id so launchers can pair
+  them. `packaging/install.sh` installs and removes the icon; a test checks the three agree.
+- Motion review: animation is limited to page fades and selection glows, and the window only requests frames while
+  something is moving (idle cost is nil). A **Reduce motion** choice in Settings makes both instant, and is remembered.
+  The system's own "reduce animations" preference is not read: on a tiling-compositor desktop there is no single place
+  to read it from, so the choice lives in the app.
+- README screenshots replaced with the five current pages, captured with the app's own flag and a throwaway home
+  folder (no local paths or personal shortcuts), at the half-screen tile width.
+- **Not done, on purpose: a light theme.** Every colour in the window is a constant used directly by hundreds of
+  widgets, so a second palette is a rewrite of the styling layer, not a setting. It would only matter to someone running
+  the window on a light desktop; the first-class use here is a dark tiling session. Worth doing if people ask for it.

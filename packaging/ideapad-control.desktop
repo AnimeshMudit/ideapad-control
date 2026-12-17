@@ -2,10 +2,11 @@
 Type=Application
 Name=IdeaPad Control
 GenericName=Laptop Control Center
-Comment=Monitor and control power, battery and GPU settings
+Comment=Power profile, battery charging, CPU boost and keyboard settings for Lenovo IdeaPad laptops
 Exec=/usr/local/bin/ideapad-control-gui
-Icon=preferences-system-power
+Icon=ideapad-control
+StartupWMClass=ideapad-control
 Terminal=false
 Categories=Settings;HardwareSettings;
-Keywords=battery;power;profile;laptop;lenovo;gpu;
+Keywords=battery;power;profile;laptop;lenovo;ideapad;charging;conservation;shortcuts;
 StartupNotify=false

@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- IdeaPad Control icon: the same amber rounded square and bolt as the logo in the window's top bar. -->
+<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 128 128">
+  <title>IdeaPad Control</title>
+  <rect width="128" height="128" rx="33" fill="#f5a312"/>
+  <polygon fill="#1c1405" points="71.7,20.5 38.4,69.1 60.2,69.1 53.8,107.5 89.6,56.3 67.8,56.3"/>
+</svg>
