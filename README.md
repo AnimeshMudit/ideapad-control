@@ -296,6 +296,12 @@ or open **IdeaPad Control** from your application menu.
 
 ### In the window
 
+Five pages: **Overview** (the page it opens on: battery and temperatures right now, the power
+profile, quick presets, whether the automatic modes are on, and anything that needs attention),
+**Controls** (every setting), **Insights** (the charts, or every reading, one switch apart),
+**Shortcuts** (My shortcuts, or All shortcuts, with a search box) and **Settings** (health checks,
+about, the window's keys, what it remembers, and the details of this laptop).
+
 - **What just happened** appears as a small card at the bottom right: green when it worked, red when
   it did not (with why), amber while it waits for you to authorize. A change to a control has an
   **Undo** button for a few seconds. Cards go away by themselves.

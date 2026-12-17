@@ -13,14 +13,14 @@ Contrast is calculated, not judged by eye (WCAG 2.x ratios; 4.5 is the guideline
 | 1 | **Fixed in phase 1.** At ~740 px the Controls page breaks: two columns, headings wrap into thin strips, segmented controls squeeze their titles; at ~510 px text overlaps. Hyprland users tile windows, so this is a normal width, not an edge case. | high | phase 1 (responsive layout) |
 | 2 | **Fixed in phase 1.** Metrics tiles crowd at narrow widths ("BATTERY HEALTH" collides with its dot). | medium | phase 1 |
 | 3 | **Fixed in phase 1.** Faintest text colour was 3.3:1 on cards (guideline 4.5) and used ~19 times for real information; 11-13 px text ~115 times. | medium | phase 1 (done: new colours and a type scale) |
-| 4 | "Supported controls" shows internal ids (`kbd-backlight`, `charge-type`). | medium | phase 4 |
+| 4 | **Fixed in phase 3.** "Supported controls" shows internal ids (`kbd-backlight`, `charge-type`). | medium | phase 4 |
 | 5 | **Fixed in phase 1.** Quiet buttons ("Switch off", "Reload Hyprland", the X) look like plain text: no affordance. | medium | phase 1 |
 | 6 | Jargon: Governor, Energy preference, Platform target, amd-pmf, BAT0 draw, "Health 101 %" (looks like a bug). No hover help outside Shortcuts. | medium | phase 4 |
 | **Fixed in phase 2.** 7 | A stopped daemon is signalled only by a small pill in the corner; features silently stop. | high | phase 2 (banner + built-in checks) |
 | **Fixed in phase 2.** 8 | Result of an action is one line of faint status text. | medium | phase 2 (toasts, undo) |
 | **Fixed in phase 2.** 9 | Presets that change conservation mode apply with no warning. | medium | phase 2 (confirmation) |
 | **Fixed in phase 2.** 10 | No in-app keyboard use; page, pins and filters are not remembered. | low-medium | phase 2 |
-| 11 | The Shortcuts page is long (about 20 action rows plus up to 150 binds in one scroll). | medium | phase 3 (restructure), not started |
+| **Fixed in phase 3.** 11 | The Shortcuts page is long (about 20 action rows plus up to 150 binds in one scroll). | medium | phase 3 (restructure), not started |
 | 12 | Sensors, This laptop and Shortcuts hold up at ~740 px. | ok | none |
 
 ## Not covered
@@ -42,3 +42,15 @@ tertiary); every size is a named step of `theme::ty`.
 - Verified by tests (318) and by screenshots of the toast, confirmation and banner states (`--demo`). **Not
   verified on real key presses, the real authorization prompt, or over several real runs** (persistence is
   covered by tests with a temporary folder): those need someone at the window.
+
+## Phase 3 result
+- Pages are now Overview, Controls, Insights, Shortcuts, Settings (five tabs, as before). Overview is new and opens first;
+  Insights merges Metrics and Sensors behind a Charts / All readings switch; Settings holds This laptop, the checks, About,
+  the window's keys and a Forget button. Old `--page` names and saved pages (metrics, sensors, laptop) still work.
+- Each setting lives in one place: presets and the live snapshot moved from Controls to Overview.
+- Shortcuts is split into My shortcuts / All shortcuts, with one search box that narrows whichever is showing; once the
+  one-time setup is done it shrinks to a single status line.
+- Supported controls show readable names. The top bar shows the laptop name and live readout only when there is room
+  (found by a collision at about 1235 px during this phase).
+- Verified by tests (331) and by screenshots of every new page at half-screen and wider widths. Not verified: how the new
+  structure feels to use day to day.

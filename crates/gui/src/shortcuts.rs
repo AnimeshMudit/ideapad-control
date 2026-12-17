@@ -45,8 +45,19 @@ pub struct Editor {
     pub replaces: String,
 }
 
+/// The two halves of the page.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum KbView {
+    /// This app's actions and your own shortcuts: the ones you set.
+    #[default]
+    Mine,
+    /// Every shortcut Hyprland has, explained.
+    All,
+}
+
 #[derive(Default)]
 pub struct State {
+    pub view: KbView,
     pub loaded: Option<Loaded>,
     pub edit: Option<Editor>,
     /// Listening for the next key combination instead of typing it.
@@ -156,6 +167,13 @@ pub fn combo(key: &Key, mods: Modifiers) -> Option<String> {
     Some(parts.join(" + "))
 }
 
+/// Does `haystack` contain what was typed in the search box (ignoring case and surrounding spaces)?
+/// An empty search matches everything.
+pub fn matches(haystack: &str, search: &str) -> bool {
+    let s = search.trim();
+    s.is_empty() || haystack.to_ascii_lowercase().contains(&s.to_ascii_lowercase())
+}
+
 // --------------------------------------------------------------- checking
 
 /// What Hyprland says the bind at this position of its list does (falls back to its plain summary).
@@ -262,6 +280,11 @@ impl App {
                 Task::none()
             }
             Message::KbRefresh => Self::kb_load(),
+            Message::KbView(v) => {
+                self.kb.view = v;
+                self.kb.recording = false;
+                Task::none()
+            }
             Message::KbEdit(action) => {
                 let current = self.kb.loaded.as_ref().and_then(|l| l.config.binds.iter().find(|b| b.action == action)).map(|b| b.keys.clone()).unwrap_or_default();
                 self.kb_open(Editor { target: Target::Action(action), keys: current, label: String::new(), command: String::new(), replaces: String::new() });
@@ -427,18 +450,43 @@ impl App {
     // ------------------------------------------------------------------ view
 
     pub fn shortcuts_page(&self) -> Element<'_, Message> {
-        let title = column![
-            text("Shortcuts").size(theme::ty::TITLE),
-            text("Keyboard shortcuts in Hyprland: this app's actions, your own commands, and changes to the ones you already have. They are kept in ~/.config/ideapad-control; your own Hyprland config is never edited.").size(theme::ty::SMALL).color(MUTED),
+        let buttons: Vec<Element<'_, Message>> = [("My shortcuts", KbView::Mine), ("All shortcuts", KbView::All)]
+            .iter()
+            .map(|(label, view)| {
+                let selected = self.kb.view == *view;
+                let b = button(text(*label).size(theme::ty::SMALL)).padding([7, 16]).style(theme::segment_glow(self.glow("kbview", label, selected)));
+                if selected { b } else { b.on_press(Message::KbView(*view)) }.into()
+            })
+            .collect();
+        let switch = container(row(buttons).spacing(2)).padding(3).style(theme::inset);
+        let title = row![
+            column![
+                text("Shortcuts").size(theme::ty::TITLE),
+                text("Keyboard shortcuts in Hyprland. Your own Hyprland config is never edited.").size(theme::ty::SMALL).color(MUTED),
+            ]
+            .spacing(4)
+            .width(Length::Fill),
+            switch,
         ]
-        .spacing(4);
+        .align_y(Alignment::Center);
+        let search = text_input("Search shortcuts…  (press / to jump here)", &self.kb.filter).id(Id::new("shortcut-filter")).on_input(Message::KbFilter).padding([8, 12]).size(theme::ty::SMALL).width(Length::Fill);
         let Some(loaded) = &self.kb.loaded else {
             return column![title, text("Reading your shortcuts…").size(theme::ty::SMALL).color(FAINT)].spacing(18).into();
         };
-        column![title, self.kb_setup_panel(loaded), self.kb_actions_panel(loaded), self.kb_custom_panel(loaded), self.kb_all_panel(loaded)].spacing(16).into()
+        let body: Element<'_, Message> = match self.kb.view {
+            KbView::Mine => column![self.kb_setup_panel(loaded), self.kb_actions_panel(loaded), self.kb_custom_panel(loaded)].spacing(16).into(),
+            KbView::All => self.kb_all_panel(loaded),
+        };
+        column![title, search, body].spacing(16).into()
     }
 
     fn kb_setup_panel(&self, loaded: &Loaded) -> Element<'_, Message> {
+        // Once it is set up, one quiet line is enough; the full explanation stays for when it is needed.
+        if let (Some(f), Ok(_)) = (&loaded.connected, &loaded.hypr) {
+            let reload = button(text("Reload Hyprland").size(theme::ty::SMALL)).padding([5, 10]).style(theme::ghost);
+            let reload = if self.busy { reload } else { reload.on_press(Message::KbReload) };
+            return row![text(format!("✓ Loaded at login by {}", f.display())).size(theme::ty::SMALL).color(GREEN).width(Length::Fill), reload].spacing(10).align_y(Alignment::Center).into();
+        }
         let state: Element<'_, Message> = match &loaded.connected {
             Some(f) => text(format!("✓ Loaded at login by {}", f.display())).size(theme::ty::SMALL).color(GREEN).into(),
             None => column![
@@ -474,11 +522,21 @@ impl App {
             text("Pick an action and give it a key combination. Actions that change a setting ask for authorization the first time you press them (remembered for a few minutes).").size(theme::ty::SMALL).color(MUTED),
         ]
         .spacing(10);
+        let f = self.kb.filter.trim().to_ascii_lowercase();
+        let mut shown = 0;
         for a in self.actions() {
             let keys = loaded.config.binds.iter().find(|b| b.action == a.id).map(|b| b.keys.clone());
             let editing = matches!(&self.kb.edit, Some(e) if e.target == Target::Action(a.id.clone()));
+            // The row being edited always stays; otherwise the search narrows the list.
+            if !editing && !matches(&format!("{} {}", a.label, keys.clone().unwrap_or_default()), &f) {
+                continue;
+            }
+            shown += 1;
             rows = rows.push(divider());
             rows = rows.push(if editing { self.kb_action_editor(loaded, &a) } else { self.kb_row(&a, keys) });
+        }
+        if shown == 0 {
+            rows = rows.push(text(format!("No action matches \"{}\".", self.kb.filter.trim())).size(theme::ty::SMALL).color(FAINT));
         }
         panel(rows)
     }
@@ -547,7 +605,8 @@ impl App {
         if loaded.config.customs.is_empty() && !adding {
             body = body.push(text("Nothing here yet.").size(theme::ty::SMALL).color(FAINT));
         }
-        for c in &loaded.config.customs {
+        let f = self.kb.filter.trim().to_ascii_lowercase();
+        for c in loaded.config.customs.iter().filter(|c| matches(&format!("{} {} {} {}", c.label, c.keys, c.command, c.replaces), &f)) {
             body = body.push(divider());
             let mut info = if c.is_disable() {
                 let was = if c.replaces.is_empty() { c.label.clone() } else { c.replaces.clone() };
@@ -606,7 +665,6 @@ impl App {
         let mut body = column![
             row![
                 column![text("All Hyprland shortcuts").size(theme::ty::HEADING), text("Everything Hyprland has bound right now, and what each one does (hover a line for the technical detail). Yours from this app are marked. Change replaces what a shortcut runs; Switch off removes it.").size(theme::ty::SMALL).color(MUTED)].spacing(2).width(Length::Fill),
-                text_input("Filter…", &self.kb.filter).id(Id::new("shortcut-filter")).on_input(Message::KbFilter).padding([8, 12]).size(theme::ty::SMALL).width(Length::Fixed(220.0)),
                 button(text("Refresh").size(theme::ty::SMALL)).padding([8, 14]).style(theme::chip_button(false)).on_press(Message::KbRefresh),
             ]
             .spacing(10)
@@ -616,12 +674,12 @@ impl App {
         match &loaded.hypr {
             Err(_) => body = body.push(text("Hyprland is not reachable, so its shortcuts cannot be listed.").size(theme::ty::SMALL).color(FAINT)),
             Ok(list) => {
-                let f = self.kb.filter.trim().to_ascii_lowercase();
+                let f = self.kb.filter.trim().to_string();
                 let shown: Vec<(usize, &HyprBind, Explained)> = list
                     .iter()
                     .enumerate()
                     .map(|(i, b)| (i, b, explain_at(loaded, i, b)))
-                    .filter(|(_, b, what)| f.is_empty() || format!("{} {} {}", b.keys_text(), what.plain, what.technical).to_ascii_lowercase().contains(&f))
+                    .filter(|(_, b, what)| matches(&format!("{} {} {}", b.keys_text(), what.plain, what.technical), &f))
                     .collect();
                 body = body.push(text(format!("{} of {}", shown.len().min(MAX_ROWS), list.len())).size(theme::ty::SMALL).color(MUTED));
                 for (i, b, what) in shown.into_iter().take(MAX_ROWS) {
@@ -664,6 +722,16 @@ mod tests {
 
     fn ch(s: &str) -> Key {
         Key::Character(s.into())
+    }
+
+    #[test]
+    fn the_search_ignores_case_and_surrounding_spaces_and_empty_matches_everything() {
+        assert!(matches("Toggle CPU boost", "cpu"));
+        assert!(matches("Toggle CPU boost", "  CPU BOOST  "));
+        assert!(matches("anything", ""));
+        assert!(matches("anything", "   "));
+        assert!(!matches("Toggle CPU boost", "backlight"));
+        assert!(matches("SUPER + J whatrust", "super + j"), "keys and commands are searched too");
     }
 
     #[test]

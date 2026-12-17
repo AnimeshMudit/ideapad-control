@@ -7,7 +7,7 @@
 //! Developer flags (not needed for normal use):
 //!   --session-bus            talk to a dev daemon on the session bus
 //!   --page <controls|metrics|sensors|shortcuts|laptop>   open on that page
-//!   --demo <toasts|confirm|banner>   start in a sample state (developer: for screenshots)
+//!   --demo <toasts|confirm|banner|shortcuts-all>   start in a sample state (developer: for screenshots)
 //!   --scale <0.4..3>         draw at this scale (developer: simulate a narrower or wider window)
 //!   --window <seconds>       open the history charts on this window (900, 3600, 21600 or 86400)
 //!   IDEAPAD_PERF=1 (environment)  print update/view/chart-paint timings every ~2 s
@@ -145,6 +145,10 @@ impl Layout {
     const GAP: f32 = 16.0;
     /// Below this the top bar needs two rows.
     const TOP_BAR_ONE_ROW: f32 = 680.0;
+    /// The laptop's name beside the logo needs this much room next to five tabs and the status.
+    const TOP_BAR_CHIP: f32 = 1450.0;
+    /// So does the temperature / battery readout on the right.
+    const TOP_BAR_READOUT: f32 = 1300.0;
 
     /// Side by side only when both columns have room; otherwise one column, top to bottom.
     fn two_columns(self) -> bool {
@@ -255,6 +259,7 @@ enum Message {
     /// Shortcuts page (see shortcuts.rs).
     KbLoaded(Box<shortcuts::Loaded>),
     KbRefresh,
+    KbView(shortcuts::KbView),
     KbEdit(String),
     /// Start a new custom shortcut.
     KbAdd,
@@ -400,6 +405,7 @@ impl App {
                 self.toasts.push("Saved preset 'Gaming'", None, now);
                 self.toasts.push("Not changed: authorization was cancelled", None, now);
             }
+            Some("shortcuts-all") => self.kb.view = shortcuts::KbView::All,
             Some("confirm") => {
                 self.confirm = Some(feedback::Confirm {
                     title: "Apply \"Docked at desk\"?".into(),
@@ -701,7 +707,7 @@ impl App {
                 self.remember();
                 if p == Page::Shortcuts { Self::kb_load() } else { Task::none() }
             }
-            Message::KbLoaded(_) | Message::KbRefresh | Message::KbEdit(_) | Message::KbAdd | Message::KbEditCustom(_) | Message::KbChange(_) | Message::KbDisable(_) | Message::KbRemoveCustom(_) | Message::KbReload | Message::KbLabel(_) | Message::KbCommand(_) | Message::KbCancel | Message::KbInput(_) | Message::KbRecord | Message::KbKey(..) | Message::KbFilter(_) | Message::KbSave | Message::KbClear(_) | Message::KbSaved(_) | Message::KbCopyLine => self.kb_update(message),
+            Message::KbLoaded(_) | Message::KbRefresh | Message::KbView(_) | Message::KbEdit(_) | Message::KbAdd | Message::KbEditCustom(_) | Message::KbChange(_) | Message::KbDisable(_) | Message::KbRemoveCustom(_) | Message::KbReload | Message::KbLabel(_) | Message::KbCommand(_) | Message::KbCancel | Message::KbInput(_) | Message::KbRecord | Message::KbKey(..) | Message::KbFilter(_) | Message::KbSave | Message::KbClear(_) | Message::KbSaved(_) | Message::KbCopyLine => self.kb_update(message),
             Message::Window(secs) => {
                 self.window = secs;
                 self.refresh_charts();
@@ -1151,7 +1157,7 @@ impl App {
         if width >= 980.0 {
             left = left.push(text("IdeaPad Control").size(21).wrapping(Wrapping::None));
         }
-        if width >= 1050.0 {
+        if width >= Layout::TOP_BAR_CHIP {
             left = left.push(container(text(product).size(theme::ty::SMALL).font(MONO).color(MUTED).wrapping(Wrapping::None)).padding([4, 9]).style(theme::chip));
         }
 
@@ -1180,7 +1186,7 @@ impl App {
         } else {
             container(text(if narrow { "○ No daemon" } else { "○ Daemon not running (read-only)" }).size(theme::ty::SMALL).color(PEACH).wrapping(Wrapping::None)).padding([5, 12]).style(theme::pill_warn)
         };
-        let right = if width >= 840.0 {
+        let right = if width >= Layout::TOP_BAR_READOUT {
             row![quick, daemon].spacing(16).align_y(Alignment::Center)
         } else {
             row![daemon].align_y(Alignment::Center)
@@ -2131,6 +2137,29 @@ mod tests {
     }
 
     #[test]
+    fn the_shortcuts_page_has_two_views_and_a_search_that_both_use() {
+        use super::shortcuts::KbView;
+        let mut a = app();
+        let _ = a.update(Message::KbLoaded(Box::new(kb_loaded(true, true))));
+        assert_eq!(a.kb.view, KbView::Mine, "the shortcuts you set come first");
+        a.page = Page::Shortcuts;
+        for (view, search) in [(KbView::Mine, ""), (KbView::Mine, "boost"), (KbView::Mine, "zzz nothing"), (KbView::All, ""), (KbView::All, "workspace")] {
+            let _ = a.update(Message::KbView(view));
+            let _ = a.update(Message::KbFilter(search.into()));
+            for w in [500.0, 740.0, 1240.0] {
+                let _ = a.view_at(super::Layout { width: w });
+            }
+        }
+        // Switching while recording stops the recording rather than leaving it listening in the background.
+        let _ = a.update(Message::KbView(KbView::Mine));
+        let _ = a.update(Message::KbEdit("cpu-boost-toggle".into()));
+        let _ = a.update(Message::KbRecord);
+        assert!(a.kb.recording);
+        let _ = a.update(Message::KbView(KbView::All));
+        assert!(!a.kb.recording);
+    }
+
+    #[test]
     fn forgetting_resets_the_pins_to_the_defaults_and_removes_the_file() {
         let dir = std::env::temp_dir().join(format!("ideapad-gui-forget-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
@@ -2582,6 +2611,19 @@ mod tests {
         let _ = a.update(Message::KbSaved(Err("disk full".into())));
         assert!(!a.busy);
         assert_eq!(a.status, "Not saved: disk full");
+    }
+
+    #[test]
+    fn the_top_bar_only_shows_its_extras_when_there_is_room() {
+        // The tabs, the logo and the status always fit; the name and the readout are extras.
+        const {
+            assert!(super::Layout::TOP_BAR_ONE_ROW < super::Layout::TOP_BAR_READOUT);
+            assert!(super::Layout::TOP_BAR_READOUT < super::Layout::TOP_BAR_CHIP, "the name needs more room than the readout");
+        }
+        let a = app();
+        for w in [680.0, 900.0, 1235.0, 1299.0, 1300.0, 1449.0, 1450.0, 1800.0] {
+            let _ = a.top_bar(w);
+        }
     }
 
     #[test]
