@@ -97,3 +97,6 @@ tertiary); every size is a named step of `theme::ty`.
   refuses to produce a package with any other owner; 0.1.9-2 is the first correct package. Installs from `packaging/install.sh` were
   never affected. If you installed an older package, reinstall the 0.1.9-2 one (or run `sudo chown -R root:root` on the files
   `pacman -Ql ideapad-control` lists as files).
+- **Screenshots retaken full screen** (1920x1200, the wide two-column layout) on an otherwise empty workspace, with the app's own
+  `--screenshot` flag run fullscreen, a throwaway home folder and `--demo clean`. The README was rewritten shorter: tables and
+  bullets instead of paragraphs, same facts.
