@@ -91,3 +91,9 @@ tertiary); every size is a named step of `theme::ty`.
 - Verified by tests (the palettes are checked for 4.5:1 text contrast on the page, card, inset, hover and tile surfaces, for the
   accent colours as text, and for button text on amber, and the choice is shown to persist) and by in-app screenshots of all five
   pages in light. Not done: following the system's light/dark preference (there is no single place to read it on a tiling desktop).
+- **Packaging fix (security).** Packages made by `build-release.sh` up to 0.1.9-1 (and the releases from 0.1.5) recorded every file as
+  owned by the builder's uid, not root, because the repack step unpacks as a normal user. Installed, that made the daemon binary, its
+  unit file and the polkit policy writable by an ordinary user, and the daemon runs as root. The script now forces root ownership and
+  refuses to produce a package with any other owner; 0.1.9-2 is the first correct package. Installs from `packaging/install.sh` were
+  never affected. If you installed an older package, reinstall the 0.1.9-2 one (or run `sudo chown -R root:root` on the files
+  `pacman -Ql ideapad-control` lists as files).

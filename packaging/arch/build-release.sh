@@ -71,11 +71,18 @@ bsdtar -xf "$work/$file" -C "$x"
 rm -f "$x/.BUILDINFO" "$x/.MTREE"
 ( cd "$x"
   LC_ALL=C find . -mindepth 1 | sed 's|^\./||' | LC_ALL=C sort | tr '\n' '\0' \
-    | LANG=C bsdtar -cf - --format=mtree \
+    | LANG=C bsdtar -cf - --format=mtree --uid 0 --gid 0 --numeric-owner \
         --options='!all,use-set,type,uid,gid,mode,time,size,md5,sha256,link' --null --files-from - \
     | gzip -c -f -n > .MTREE
   LC_ALL=C find . -mindepth 1 | sed 's|^\./||' | LC_ALL=C sort | tr '\n' '\0' \
-    | LANG=C bsdtar --no-fflags -cnf - --null --files-from - | zstd -c -z -q -T0 - > "$out/$file" )
+    | LANG=C bsdtar --no-fflags --uid 0 --gid 0 --numeric-owner -cnf - --null --files-from - | zstd -c -z -q -T0 - > "$out/$file" )
+
+# Files must belong to root: the unpack above ran as you, and a package that records your uid
+# would let you overwrite what the root daemon executes. (Releases up to 0.1.9-1 had this flaw.)
+if bsdtar -tvf "$out/$file" | awk '$3 != "root" && $3 != "0" || $4 != "root" && $4 != "0"' | grep -q .; then
+  echo "refusing: the package has files not owned by root" >&2
+  rm -f "$out/$file"; exit 1
+fi
 
 # Refuse to hand out a package that still carries the builder's identity.
 user=$(id -un)
