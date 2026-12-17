@@ -85,6 +85,8 @@ impl Control for BatteryChargeType {
 
     fn via(&self) -> String { format!("write to {POWER_SUPPLY}/<battery>/charge_types") }
 
+    fn write_target(&self, fs: &Sysfs) -> Option<String> { Self::path(fs) }
+
     fn write(&self, fs: &Sysfs, canonical: &str) -> Result<(), Error> {
         let p = Self::path(fs).ok_or(Error::Unsupported("charge-type"))?;
         let kernel = Self::kernel_name(canonical);
@@ -118,6 +120,8 @@ impl Control for CpuBoost {
     }
     fn parse(&self, input: &str) -> Result<String, Error> { parse_on_off("cpu-boost", self.allowed(), input) }
     fn via(&self) -> String { "write to /sys/devices/system/cpu/cpufreq/boost (or intel_pstate/no_turbo)".into() }
+    fn write_target(&self, fs: &Sysfs) -> Option<String> { boost_switch(fs).map(|s| s.path.to_string()) }
+
     fn write(&self, fs: &Sysfs, canonical: &str) -> Result<(), Error> {
         let s = boost_switch(fs).ok_or(Error::Unsupported("cpu-boost"))?;
         // intel_pstate/no_turbo says "1" when boost is OFF.
@@ -172,6 +176,8 @@ impl Control for KbdBacklight {
 
     fn via(&self) -> String { format!("write to {LEDS}/*kbd_backlight/brightness") }
 
+    fn write_target(&self, fs: &Sysfs) -> Option<String> { Self::dir(fs).map(|d| format!("{d}/brightness")) }
+
     fn write(&self, fs: &Sysfs, canonical: &str) -> Result<(), Error> {
         let d = Self::dir(fs).ok_or(Error::Unsupported("kbd-backlight"))?;
         let want = Self::level(canonical);
@@ -202,6 +208,8 @@ impl Control for FnLock {
     fn current(&self, fs: &Sysfs) -> Result<String, Error> { read_on_off(fs, &Self::path(fs).ok_or(Error::Unsupported("fn-lock"))?) }
     fn parse(&self, input: &str) -> Result<String, Error> { parse_on_off("fn-lock", self.allowed(), input) }
     fn via(&self) -> String { "write to /sys/bus/platform/devices/VPC2004:*/fn_lock".into() }
+    fn write_target(&self, fs: &Sysfs) -> Option<String> { Self::path(fs) }
+
     fn write(&self, fs: &Sysfs, canonical: &str) -> Result<(), Error> {
         write_on_off(fs, &Self::path(fs).ok_or(Error::Unsupported("fn-lock"))?, canonical)
     }
@@ -224,6 +232,8 @@ impl Control for UsbCharging {
     fn current(&self, fs: &Sysfs) -> Result<String, Error> { read_on_off(fs, &Self::path(fs).ok_or(Error::Unsupported("usb-charging"))?) }
     fn parse(&self, input: &str) -> Result<String, Error> { parse_on_off("usb-charging", self.allowed(), input) }
     fn via(&self) -> String { "write to /sys/bus/platform/devices/VPC2004:*/usb_charging".into() }
+    fn write_target(&self, fs: &Sysfs) -> Option<String> { Self::path(fs) }
+
     fn write(&self, fs: &Sysfs, canonical: &str) -> Result<(), Error> {
         write_on_off(fs, &Self::path(fs).ok_or(Error::Unsupported("usb-charging"))?, canonical)
     }

@@ -1,7 +1,10 @@
 [Unit]
 Description=IdeaPad Control hardware-control daemon
-# Profile restore talks to power-profiles-daemon, so start after it.
-After=power-profiles-daemon.service dbus.service
+After=dbus.service
+# power-profiles-daemon is wanted but must NOT be ordered before this service: its own unit says
+# After=multi-user.target, and multi-user.target waits for this service, so "After=" here is an
+# ordering cycle and systemd deletes this service's start job at every boot. The daemon restores
+# the saved profile in the background and retries until power-profiles-daemon answers.
 Wants=power-profiles-daemon.service
 
 [Service]

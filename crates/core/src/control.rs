@@ -95,6 +95,11 @@ pub trait Control {
     fn persist(&self) -> bool { true }
     /// Raw write of a canonical value. Do not call directly; use `apply`.
     fn write(&self, fs: &Sysfs, canonical: &str) -> Result<(), Error>;
+    /// The sysfs file `write` changes on this machine, if it writes one (the doctor checks the
+    /// service is allowed to touch it). `None` for controls that go through another program.
+    fn write_target(&self, _fs: &Sysfs) -> Option<String> {
+        None
+    }
 
     fn plan(&self, fs: &Sysfs, input: &str) -> Result<Plan, Error> {
         let to = self.parse(input)?;
@@ -179,6 +184,8 @@ impl Control for ConservationMode {
     }
 
     fn via(&self) -> String { format!("write to /sys/bus/platform/devices/VPC2004:*/{CONSERVATION_ATTR}") }
+
+    fn write_target(&self, fs: &Sysfs) -> Option<String> { ideapad_file(fs, CONSERVATION_ATTR) }
 
     fn write(&self, fs: &Sysfs, canonical: &str) -> Result<(), Error> {
         let path = ideapad_file(fs, CONSERVATION_ATTR).ok_or(Error::Unsupported("conservation"))?;

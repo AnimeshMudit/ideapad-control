@@ -9,6 +9,7 @@ ideapad-control - hardware status and validated controls
 USAGE:
     ideapad-control status [--json] [--root <dir>]
     ideapad-control report [--root <dir>]
+    ideapad-control doctor [--bus system|session]
     ideapad-control controls [--direct] [--bus session] [--root <dir>]
     ideapad-control set <control> <value> [--dry-run] [--direct] [--bus session] [--root <dir>]
     ideapad-control auto [on|off|status] [--bus session]
@@ -32,6 +33,11 @@ Run `ideapad-control controls` to list controls and their allowed values.
 `report` prints what this laptop's kernel exposes (model, drivers, which controls are offered, sensors,
 power supplies) as Markdown to paste into an issue. It never includes serial numbers or other
 identifiers, and needs neither the daemon nor root.
+
+`doctor` checks why something might not work: that the files are installed, the service runs and
+answers, power-profiles-daemon is there, and that the service's sandbox lets it write the files
+this laptop's controls use. It changes nothing, needs no root, and exits 1 if something must be
+fixed.
 
 `preset` works with bundles of settings (needs the daemon). `preset list` shows the built-in ones
 and yours; `preset apply Name` applies one with a single authorization, skipping anything this
@@ -57,7 +63,7 @@ set before. Conservation mode is never touched. Off by default; `auto on` / `aut
 fn main() -> ExitCode {
     let mut args = std::env::args().skip(1);
     let cmd = match args.next() {
-        Some(c) if matches!(c.as_str(), "status" | "report" | "controls" | "set" | "auto" | "saver" | "insights" | "history" | "preset") => c,
+        Some(c) if matches!(c.as_str(), "status" | "report" | "doctor" | "controls" | "set" | "auto" | "saver" | "insights" | "history" | "preset") => c,
         Some(c) if c == "-h" || c == "--help" => {
             print!("{USAGE}");
             return ExitCode::SUCCESS;
@@ -134,6 +140,22 @@ fn main() -> ExitCode {
             let controls: Vec<(String, bool)> = all_controls().iter().map(|c| (c.id().to_string(), c.detect(&fs))).collect();
             print!("{}", ideapad_control_core::compat::compat_report(&fs, &controls));
             ExitCode::SUCCESS
+        }
+        "doctor" => {
+            let daemon = match Client::connect(bus) {
+                Some(c) => match c.list() {
+                    Ok(_) => ideapad_control_core::doctor::Daemon::Reachable,
+                    Err(e) => ideapad_control_core::doctor::Daemon::Unreachable(e),
+                },
+                None => ideapad_control_core::doctor::Daemon::Unreachable("the daemon is not on the system bus (it is not running, or the D-Bus policy is not loaded)".into()),
+            };
+            let checks = ideapad_control_core::doctor::diagnose(&fs, &ideapad_control_core::control::SystemRunner, &daemon, &all_controls());
+            print!("{}", ideapad_control_core::doctor::render(&checks));
+            if ideapad_control_core::doctor::has_failure(&checks) {
+                ExitCode::from(1)
+            } else {
+                ExitCode::SUCCESS
+            }
         }
         "auto" => auto_power(client.as_ref(), &positional),
         "saver" => battery_saver(client.as_ref(), &positional),

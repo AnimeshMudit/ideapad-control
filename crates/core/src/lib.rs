@@ -5,6 +5,7 @@
 pub mod backends;
 pub mod compat;
 pub mod control;
+pub mod doctor;
 pub mod history;
 pub mod insights;
 pub mod platform;

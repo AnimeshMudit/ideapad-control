@@ -2,6 +2,7 @@ mod auto;
 mod dbus;
 mod history;
 mod presets;
+mod restore;
 mod service;
 mod usage;
 mod worker;
@@ -116,24 +117,7 @@ async fn run(cfg: Config) -> Result<(), Box<dyn std::error::Error>> {
     let usage = Arc::new(usage::Usage::open(history_dir, unix_now(), cfg.sample_secs));
     spawn_sampler(recorder.clone(), usage.clone(), Duration::from_secs(cfg.sample_secs));
 
-    // Re-apply saved settings before we start accepting requests.
-    if let Some(results) = worker.call(|s| s.restore()) {
-        for (id, r) in results {
-            match r {
-                Ok(a) if a.changed => eprintln!("ideapad-controld: restored {id}: {} -> {}", a.previous, a.current),
-                Ok(_) => eprintln!("ideapad-controld: {id} already as saved"),
-                Err(e) => eprintln!("ideapad-controld: could not restore {id}: {e}"),
-            }
-        }
-    }
-
-    // Watch the charger. The first poll acts on the state found at startup (a snapshot left by a
-    // crash or reboot is restored or re-applied); later polls act only on plug/unplug.
-    spawn_charger_watch(worker.clone());
-    if !dev {
-        spawn_resume_watch(worker.clone());
-    }
-
+    let worker_for_start = worker.clone();
     let auth = if dev { Auth::AllowAll } else { Auth::Polkit };
     let builder = if dev { zbus::connection::Builder::session() } else { zbus::connection::Builder::system() };
     let _conn = builder
@@ -141,6 +125,25 @@ async fn run(cfg: Config) -> Result<(), Box<dyn std::error::Error>> {
         .serve_at(OBJECT_PATH, Iface { worker, auth, recorder, usage })
         .build()
         .await?;
+
+    // Re-apply saved settings, then start watching the charger, in that order and in the
+    // background: the profile service may not be up yet (see restore.rs), and the service must
+    // announce itself on the bus first or boot waits on us. The charger watch's first poll acts on
+    // the state found at startup (a snapshot left by a crash or reboot is restored or re-applied),
+    // later polls only on plug/unplug.
+    {
+        let worker = worker_for_start;
+        std::thread::Builder::new()
+            .name("ideapad-controld-restore".into())
+            .spawn(move || {
+                restore::restore_with_retry(restore::ATTEMPTS, restore::RETRY_EVERY, || worker.call(|s| s.restore()), |l| eprintln!("ideapad-controld: {l}"));
+                spawn_charger_watch(worker.clone());
+                if !dev {
+                    spawn_resume_watch(worker);
+                }
+            })
+            .expect("spawn restore thread");
+    }
 
     eprintln!(
         "ideapad-controld: serving {BUS_NAME} on the {} bus{}",

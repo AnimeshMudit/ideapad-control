@@ -172,6 +172,17 @@ mod service_file {
     }
 
     #[test]
+    fn the_service_is_not_ordered_after_power_profiles_daemon() {
+        // power-profiles-daemon.service says After=multi-user.target and multi-user.target waits for
+        // this service, so any After= on it is an ordering cycle: systemd deletes our start job at
+        // every boot and the daemon silently never runs. Wants= (no ordering) is fine.
+        for l in UNIT.lines().filter(|l| l.starts_with("After=") || l.starts_with("Requires=") || l.starts_with("BindsTo=")) {
+            assert!(!l.contains("power-profiles-daemon"), "{l} would order this service after power-profiles-daemon");
+        }
+        assert!(UNIT.lines().any(|l| l == "Wants=power-profiles-daemon.service"));
+    }
+
+    #[test]
     fn every_path_is_optional_so_the_service_starts_on_any_laptop() {
         for l in UNIT.lines().filter_map(|l| l.strip_prefix("ReadWritePaths=")) {
             for p in l.split_whitespace() {

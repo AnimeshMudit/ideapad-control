@@ -212,7 +212,18 @@ ideapad-control preset delete "Gaming"
 ideapad-control insights                 # energy used, time on battery, draw per profile, time left
 ideapad-control insights --csv           # the hourly usage rows (35 days) as CSV
 ideapad-control history --window 3600    # sensor samples from the last hour as CSV
+ideapad-control doctor                   # why something does not work (changes nothing, no root)
+ideapad-control report                   # what this laptop exposes, to paste into an issue
 ```
+
+### When something does not work
+
+Run `ideapad-control doctor`. It checks, in plain words, that the files are installed, that the
+service is enabled, starts at boot and answers, that `power-profiles-daemon` is there, that the
+service's sandbox is allowed to write the files this laptop's controls use, and that every
+detected control can be read. Each problem comes with what to do about it, and the command exits
+with status 1 if something has to be fixed, so it also works in scripts. If it points at something
+the project should handle, open an issue with the output of `ideapad-control report` as well.
 
 or open **IdeaPad Control** from your application menu.
 
@@ -225,7 +236,11 @@ refuses to run as root.
 ```bash
 mkdir -p /tmp/fake && cargo run -p ideapad-controld -- --dev --root /tmp/fake
 cargo test --workspace
+cargo clippy --workspace --all-targets -- -D warnings
 ```
+
+CI runs those two on every push. The code has not been run through `rustfmt`, so there is no
+formatting check.
 
 ## Prior art
 
