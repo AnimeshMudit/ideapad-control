@@ -7,7 +7,7 @@
 //! Developer flags (not needed for normal use):
 //!   --session-bus            talk to a dev daemon on the session bus
 //!   --page <controls|metrics|sensors|shortcuts|laptop>   open on that page
-//!   --demo <toasts|confirm|banner|shortcuts-all|clean>   start in a sample state (developer: for screenshots)
+//!   --demo <toasts|confirm|banner|shortcuts-all|shortcuts-change|shortcuts-clash|shortcuts-edit|clean>   start in a sample state (developer: for screenshots)
 //!   --scale <0.4..3>         draw at this scale (developer: simulate a narrower or wider window)
 //!   --window <seconds>       open the history charts on this window (900, 3600, 21600 or 86400)
 //!   IDEAPAD_PERF=1 (environment)  print update/view/chart-paint timings every ~2 s
@@ -477,6 +477,7 @@ impl App {
                 self.toasts.push("Not changed: authorization was cancelled", None, now);
             }
             Some("shortcuts-all") => self.kb.view = shortcuts::KbView::All,
+            Some(d) if d.starts_with("shortcuts-") => self.kb.demo = Some(d["shortcuts-".len()..].to_string()),
             // A used window: the first-run tips are already dismissed (for README screenshots).
             Some("clean") => self.tips_done = true,
             Some("confirm") => {
@@ -2855,6 +2856,52 @@ mod tests {
         assert_eq!(a.kb.edit.as_ref().unwrap().keys, "", "an action without a shortcut starts empty");
         let _ = a.update(Message::KbCancel);
         assert!(a.kb.edit.is_none() && !a.kb.recording);
+    }
+
+    #[test]
+    fn change_in_the_all_list_opens_its_editor_on_that_row() {
+        use super::shortcuts::{KbView, Target};
+        let mut a = app();
+        let _ = a.update(Message::KbLoaded(Box::new(kb_loaded(true, true))));
+        let _ = a.update(Message::KbView(KbView::All));
+        let _ = a.update(Message::KbChange(1));
+        let e = a.kb.edit.clone().expect("Change opens an editor");
+        assert_eq!((e.keys.as_str(), a.kb.at), ("SUPER + W", Some(1)), "it is the row that was pressed");
+        assert!(e.replaces.contains("web browser"), "it says what is being replaced: {}", e.replaces);
+        assert_eq!(e.target, Target::Custom(None));
+        let _ = a.view();
+        // Its keys are fixed (they are the row's), so it can be saved once a command is typed.
+        let loaded = a.kb.loaded.clone().unwrap();
+        assert!(super::shortcuts::custom_problem(&loaded, &e).is_some(), "no command yet");
+        let _ = a.update(Message::KbCommand("firefox".into()));
+        let e = a.kb.edit.clone().unwrap();
+        assert_eq!(super::shortcuts::custom_problem(&loaded, &e), None);
+        // Switching tabs drops it rather than leaving a hidden editor behind; so does Cancel.
+        let _ = a.update(Message::KbView(KbView::Mine));
+        assert!(a.kb.edit.is_none() && a.kb.at.is_none());
+        let _ = a.update(Message::KbView(KbView::All));
+        let _ = a.update(Message::KbChange(0));
+        let _ = a.update(Message::KbCancel);
+        assert!(a.kb.edit.is_none() && a.kb.at.is_none());
+        let _ = a.view();
+    }
+
+    #[test]
+    fn a_new_shortcut_is_refused_when_its_keys_are_taken() {
+        use super::shortcuts::{custom_problem, problem, Editor, Target};
+        let loaded = kb_loaded(true, true);
+        // Something Hyprland already binds: the app's actions and new custom shortcuts are both refused.
+        let said = problem(&loaded, "cpu-boost-toggle", "super + w").expect("SUPER + W is taken");
+        assert!(said.contains("already used by") && said.contains("web browser"), "{said}");
+        let mine = |keys: &str, replaces: &str| Editor { target: Target::Custom(None), keys: keys.into(), label: String::new(), command: "x".into(), replaces: replaces.into() };
+        assert!(custom_problem(&loaded, &mine("SUPER + W", "")).expect("taken").contains("already used by"));
+        assert_eq!(custom_problem(&loaded, &mine("SUPER + W", "Run: brave")), None, "taking over on purpose is allowed");
+        // Another shortcut of this app (profile-cycle owns SUPER + F5, SUPER + K is a custom one).
+        assert!(problem(&loaded, "cpu-boost-toggle", "SUPER + F5").is_some());
+        assert!(custom_problem(&loaded, &mine("SUPER + K", "")).is_some());
+        // A free combination passes.
+        assert_eq!(problem(&loaded, "cpu-boost-toggle", "SUPER + F6"), None);
+        assert_eq!(custom_problem(&loaded, &mine("SUPER + F6", "")), None);
     }
 
     #[test]

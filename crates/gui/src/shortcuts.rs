@@ -61,9 +61,14 @@ pub struct State {
     pub view: KbView,
     pub loaded: Option<Loaded>,
     pub edit: Option<Editor>,
+    /// When the editor was opened from a row of the "All shortcuts" list: which row, so the editor
+    /// opens right there instead of in a panel of the other tab.
+    pub at: Option<usize>,
     /// Listening for the next key combination instead of typing it.
     pub recording: bool,
     pub filter: String,
+    /// Developer screenshots (`--demo shortcuts-*`): open an editor once the real shortcuts have loaded.
+    pub demo: Option<String>,
 }
 
 fn home() -> Option<PathBuf> {
@@ -269,8 +274,41 @@ impl App {
         )
     }
 
+    /// Developer screenshots: open an editor on the loaded shortcuts the way a click would.
+    fn kb_demo(&mut self, name: &str) {
+        let Some(l) = &self.kb.loaded else { return };
+        let list = l.hypr.as_ref().ok().cloned().unwrap_or_default();
+        // A real Hyprland bind that can be changed from here (not ours, a plain key combination).
+        let manageable = list.iter().position(|b| !b.is_ours() && b.submap.is_empty() && keybinds::parse_keys(&b.keys_text()).is_ok());
+        let customs = l.config.customs.iter().find(|c| !c.is_disable()).map(|c| c.keys.clone());
+        match name {
+            "change" => {
+                self.kb.view = KbView::All;
+                if let Some(i) = manageable {
+                    let _ = self.kb_update(Message::KbChange(i));
+                }
+            }
+            "clash" => {
+                self.kb.view = KbView::Mine;
+                if let Some(i) = manageable {
+                    let keys = list[i].keys_text();
+                    let _ = self.kb_update(Message::KbEdit("profile-cycle".into()));
+                    let _ = self.kb_update(Message::KbInput(keys));
+                }
+            }
+            "edit" => {
+                self.kb.view = KbView::Mine;
+                if let Some(keys) = customs {
+                    let _ = self.kb_update(Message::KbEditCustom(keys));
+                }
+            }
+            _ => {}
+        }
+    }
+
     fn kb_open(&mut self, editor: Editor) {
         self.kb.edit = Some(editor);
+        self.kb.at = None;
         self.kb.recording = false;
     }
 
@@ -278,10 +316,18 @@ impl App {
         match message {
             Message::KbLoaded(l) => {
                 self.kb.loaded = Some(*l);
+                if let Some(demo) = self.kb.demo.take() {
+                    self.kb_demo(&demo);
+                }
                 Task::none()
             }
             Message::KbRefresh => Self::kb_load(),
             Message::KbView(v) => {
+                // An open editor belongs to the tab it was opened in.
+                if self.kb.view != v {
+                    self.kb.edit = None;
+                    self.kb.at = None;
+                }
                 self.kb.view = v;
                 self.kb.recording = false;
                 Task::none()
@@ -311,6 +357,7 @@ impl App {
                 let existing = l.config.customs.iter().find(|c| c.keys.eq_ignore_ascii_case(&keys)).cloned();
                 let editing = existing.as_ref().map(|c| c.keys.clone());
                 self.kb_open(Editor { target: Target::Custom(editing), keys, label: String::new(), command: existing.map(|c| c.command).unwrap_or_default(), replaces });
+                self.kb.at = Some(index);
                 Task::none()
             }
             Message::KbDisable(index) => {
@@ -332,6 +379,7 @@ impl App {
             }
             Message::KbCancel => {
                 self.kb.edit = None;
+                self.kb.at = None;
                 self.kb.recording = false;
                 Task::none()
             }
@@ -437,6 +485,7 @@ impl App {
                     Ok(msg) => {
                         self.status = msg;
                         self.kb.edit = None;
+                        self.kb.at = None;
                         self.kb.recording = false;
                     }
                     Err(e) => self.status = format!("Not saved: {}", crate::feedback::friendly(&e)),
@@ -598,7 +647,7 @@ impl App {
             .align_y(Alignment::Center),
         ]
         .spacing(10);
-        if let Some(e) = self.kb.edit.as_ref().filter(|e| matches!(e.target, Target::Custom(_))) {
+        if let Some(e) = self.kb.edit.as_ref().filter(|e| matches!(e.target, Target::Custom(_)) && self.kb.at.is_none()) {
             body = body.push(divider());
             body = body.push(self.kb_custom_editor(loaded, e));
         }
@@ -683,6 +732,12 @@ impl App {
                     .collect();
                 body = body.push(text(format!("{} of {}", shown.len().min(MAX_ROWS), list.len())).size(theme::ty::SMALL).color(col().muted));
                 for (i, b, what) in shown.into_iter().take(MAX_ROWS) {
+                    if let (Some(e), Some(at)) = (&self.kb.edit, self.kb.at) {
+                        if at == i {
+                            body = body.push(container(self.kb_custom_editor(loaded, e)).padding([10, 0]));
+                            continue;
+                        }
+                    }
                     let ours = b.is_ours();
                     let color = if ours { col().amber } else { col().text };
                     let manageable = !ours && keybinds::parse_keys(&b.keys_text()).is_ok() && b.submap.is_empty();
