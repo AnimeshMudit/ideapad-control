@@ -116,7 +116,16 @@ pub fn diagnose(fs: &Sysfs, runner: &dyn Runner, daemon: &Daemon, controls: &[Bo
         match journal {
             Ok(text) => {
                 let dropped = text.lines().find(|l| l.contains(SERVICE));
+                // The log line outlives the fix: it stays until the next boot. Only call it a failure
+                // while the loaded unit still orders itself after power-profiles-daemon.
+                let still_ordered = runner.run("systemctl", &["show", SERVICE, "-p", "After"]).map(|o| o.contains("power-profiles-daemon.service")).unwrap_or(true);
                 match dropped {
+                    Some(line) if !still_ordered => out.push(check(
+                        Level::Warn,
+                        "Starts at boot",
+                        format!("this boot's start job was dropped for an ordering cycle ({}), but the installed service file no longer has the cause", line.trim()),
+                        Some("reboot once and run ideapad-control doctor again to confirm it now starts by itself"),
+                    )),
                     Some(line) => out.push(check(
                         Level::Fail,
                         "Starts at boot",
@@ -245,6 +254,7 @@ mod tests {
         rw: String,
         ppd: Result<String, String>,
         enabled: &'static str,
+        after: &'static str,
         journal: Result<String, String>,
     }
 
@@ -252,6 +262,7 @@ mod tests {
         fn run(&self, program: &str, args: &[&str]) -> Result<String, String> {
             match (program, args) {
                 ("systemctl", ["show", _, "-p", "LoadState", "-p", "ActiveState", "-p", "UnitFileState"]) => Ok(format!("LoadState={}\nActiveState={}\nUnitFileState={}", self.load, self.active, self.enabled)),
+                ("systemctl", ["show", _, "-p", "After"]) => Ok(format!("After={}", self.after)),
                 ("journalctl", ["-b", "--no-pager", "-o", "cat", "--grep", "ordering cycle"]) => self.journal.clone(),
                 ("systemctl", ["show", _, "-p", "ReadWritePaths"]) => Ok(format!("ReadWritePaths={}", self.rw)),
                 ("powerprofilesctl", ["get"]) => self.ppd.clone(),
@@ -264,7 +275,7 @@ mod tests {
     const RW_OLD: &str = "-/sys/bus/platform/devices/VPC2004:00 -/sys/class/power_supply/BAT0 -/sys/class/power_supply/BAT1 -/sys/devices/system/cpu/cpufreq";
 
     fn fake(rw: &str) -> Fake {
-        Fake { load: "loaded", active: "active", rw: rw.to_string(), ppd: Ok("balanced".into()), enabled: "enabled", journal: Err("journalctl -b --grep ordering cycle: ".into()) }
+        Fake { load: "loaded", active: "active", rw: rw.to_string(), ppd: Ok("balanced".into()), enabled: "enabled", after: "dbus.service basic.target", journal: Err("journalctl -b --grep ordering cycle: ".into()) }
     }
 
     fn controls() -> Vec<Box<dyn Control>> {
@@ -378,7 +389,7 @@ mod tests {
         // The real journal line from the laptop this was found on.
         let line = "multi-user.target: Job ideapad-controld.service/start deleted to break ordering cycle starting with multi-user.target/start";
         let d = machine("00");
-        let f = Fake { active: "inactive", journal: Ok(format!("something else\n{line}\n")), ..fake(RW_0_3) };
+        let f = Fake { active: "inactive", after: "dbus.service power-profiles-daemon.service", journal: Ok(format!("something else\n{line}\n")), ..fake(RW_0_3) };
         let c = run(&d, &f, &Daemon::Unreachable("no daemon".into()));
         let b = level(&c, "Starts at boot");
         assert_eq!(b.level, Level::Fail);
@@ -387,6 +398,19 @@ mod tests {
         // A cycle that does not involve this service is not ours to report.
         let f = Fake { journal: Ok("multi-user.target: Job other.service/start deleted to break ordering cycle".into()), ..fake(RW_0_3) };
         assert_eq!(level(&run(&d, &f, &Daemon::Reachable), "Starts at boot").level, Level::Ok);
+    }
+
+    #[test]
+    fn after_the_fix_the_old_boot_log_line_is_only_a_warning_until_the_next_reboot() {
+        let line = "multi-user.target: Found ordering cycle: ideapad-controld.service/start after power-profiles-daemon.service/start";
+        let d = machine("00");
+        // The unit now loaded no longer has the cause, the service is running, but this boot's log still has the line.
+        let f = Fake { journal: Ok(line.into()), ..fake(RW_0_3) };
+        let c = run(&d, &f, &Daemon::Reachable);
+        let b = level(&c, "Starts at boot");
+        assert_eq!(b.level, Level::Warn);
+        assert!(b.fix.as_deref().unwrap().contains("reboot"), "{:?}", b.fix);
+        assert!(!has_failure(&c), "a fixed problem must not keep failing the doctor");
     }
 
     #[test]
