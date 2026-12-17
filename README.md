@@ -212,9 +212,50 @@ ideapad-control preset delete "Gaming"
 ideapad-control insights                 # energy used, time on battery, draw per profile, time left
 ideapad-control insights --csv           # the hourly usage rows (35 days) as CSV
 ideapad-control history --window 3600    # sensor samples from the last hour as CSV
+ideapad-control toggle cpu-boost         # flip an on/off control (also: fn-lock, usb-charging, auto)
+ideapad-control cycle profile            # next value (also: kbd-backlight, charge-type)
+ideapad-control keybinds                 # your keyboard shortcuts (see below)
 ideapad-control doctor                   # why something does not work (changes nothing, no root)
 ideapad-control report                   # what this laptop exposes, to paste into an issue
 ```
+
+### Keyboard shortcuts (Hyprland)
+
+The **Shortcuts** page lists every key bind Hyprland has and lets you give this app's actions
+their own: switch or cycle the power profile, toggle CPU boost, Fn lock, USB charging or auto
+power mode, step the keyboard backlight, choose fast or standard charging, apply any of your
+presets, or open the window. Battery conservation mode is deliberately not an action: it is a
+setting to choose on purpose, never one to flip with a stray key press.
+
+Your own Hyprland config is never edited. The shortcuts are kept in `~/.config/ideapad-control/`,
+written as a small Lua file, and applied to the running session immediately. To have them load at
+login, add this one line to your own config once (with Caelestia that is
+`~/.config/caelestia/hypr-user.lua`); the page shows it with a copy button:
+
+```lua
+pcall(dofile, os.getenv("HOME") .. "/.config/ideapad-control/hyprland-binds.lua")
+```
+
+From the command line:
+
+```bash
+ideapad-control keybinds actions                       # what can be bound
+ideapad-control keybinds set profile-cycle "SUPER + F5"
+ideapad-control keybinds set preset:Gaming "SUPER + ALT + G"
+ideapad-control keybinds all lock                      # every Hyprland bind containing "lock"
+ideapad-control keybinds remove profile-cycle
+```
+
+A combination Hyprland already uses is refused (`--force` takes it over while this app's binds are
+loaded), and so is a bare key without a modifier. Pressing a shortcut that changes a setting goes
+through the same authorization as the window does, which you only have to give once every few
+minutes. This was written and tested against Hyprland 0.57.2 with its Lua config, and needs `hyprctl` on
+your path. Other versions and other compositors are untested or unsupported.
+
+### Shell completions
+
+Tab completion for bash, zsh and fish (commands, controls and their values, your preset names, the
+shortcut actions) is installed with the package and by `packaging/install.sh`.
 
 ### When something does not work
 

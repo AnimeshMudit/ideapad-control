@@ -6,7 +6,7 @@
 //!
 //! Developer flags (not needed for normal use):
 //!   --session-bus            talk to a dev daemon on the session bus
-//!   --page <controls|metrics|sensors>   open on that page
+//!   --page <controls|metrics|sensors|shortcuts|laptop>   open on that page
 //!   --window <seconds>       open the history charts on this window (900, 3600, 21600 or 86400)
 //!   IDEAPAD_PERF=1 (environment)  print update/view/chart-paint timings every ~2 s
 //!   --screenshot <file>      after ~4 s scroll through the page and write this window's own pixels as
@@ -18,6 +18,8 @@ mod chart;
 mod perf;
 mod summary;
 mod theme;
+
+mod shortcuts;
 
 use chart::{Bolt, Chart, Series, YRange};
 use iced::widget::scrollable::AbsoluteOffset;
@@ -49,6 +51,7 @@ fn main() -> iced::Result {
         Some("metrics") => Page::Metrics,
         Some("sensors") => Page::Sensors,
         Some("laptop") => Page::Laptop,
+        Some("shortcuts") => Page::Shortcuts,
         _ => Page::Controls,
     };
     let window = value_of("--window").and_then(|v| v.parse::<u64>().ok()).filter(|s| WINDOWS.iter().any(|w| w.1 == *s)).unwrap_or(3600);
@@ -67,11 +70,12 @@ enum Page {
     Controls,
     Metrics,
     Sensors,
+    Shortcuts,
     Laptop,
 }
 
-const PAGES: [(Page, &str); 4] =
-    [(Page::Controls, "Controls"), (Page::Metrics, "Metrics"), (Page::Sensors, "Sensors"), (Page::Laptop, "This laptop")];
+const PAGES: [(Page, &str); 5] =
+    [(Page::Controls, "Controls"), (Page::Metrics, "Metrics"), (Page::Sensors, "Sensors"), (Page::Shortcuts, "Shortcuts"), (Page::Laptop, "This laptop")];
 
 /// Readings pinned on first launch, for this machine's battery name (a pin is only shown if the
 /// machine has that reading).
@@ -118,6 +122,19 @@ enum Message {
     PresetSaved(Result<String, String>),
     PresetDelete(String),
     PresetDeleted(Result<String, String>),
+    /// Shortcuts page (see shortcuts.rs).
+    KbLoaded(Box<shortcuts::Loaded>),
+    KbRefresh,
+    KbEdit(String),
+    KbCancel,
+    KbInput(String),
+    KbRecord,
+    KbKey(iced::keyboard::Key, iced::keyboard::Modifiers),
+    KbFilter(String),
+    KbSave,
+    KbClear(String),
+    KbSaved(Result<String, String>),
+    KbCopyLine,
     Window(u64),
     Page(Page),
     HistoryLoaded(Result<HistoryData, String>),
@@ -147,6 +164,7 @@ struct App {
     /// Static facts for the "This laptop" page, read once at startup.
     info: Vec<InfoRow>,
     status: String,
+    kb: shortcuts::State,
     busy: bool,
     page: Page,
     window: u64,
@@ -213,6 +231,7 @@ impl App {
             saver: None,
             info: system_info(&Sysfs::system()),
             status: String::new(),
+            kb: shortcuts::State::default(),
             busy: false,
             page,
             window,
@@ -241,7 +260,9 @@ impl App {
             status_anim: Animation::new(1.0).quick().easing(Easing::EaseOutCubic),
             status_seen: String::new(),
         };
-        (app, Self::connect(bus))
+        // Starting on the Shortcuts page (the screenshot flag does) has no click to trigger its load.
+        let task = if page == Page::Shortcuts { Task::batch([Self::connect(bus), Self::kb_load()]) } else { Self::connect(bus) };
+        (app, task)
     }
 
     /// New history data or a different time window: restamp the right edge and redraw the charts.
@@ -404,8 +425,9 @@ impl App {
                 let at = Instant::now();
                 self.page_anim = Animation::new(0.0).quick().easing(Easing::EaseOutCubic).go(1.0, at);
                 self.now = at;
-                Task::none()
+                if p == Page::Shortcuts { Self::kb_load() } else { Task::none() }
             }
+            Message::KbLoaded(_) | Message::KbRefresh | Message::KbEdit(_) | Message::KbCancel | Message::KbInput(_) | Message::KbRecord | Message::KbKey(..) | Message::KbFilter(_) | Message::KbSave | Message::KbClear(_) | Message::KbSaved(_) | Message::KbCopyLine => self.kb_update(message),
             Message::Window(secs) => {
                 self.window = secs;
                 self.refresh_charts();
@@ -633,6 +655,11 @@ impl App {
 
     fn subscription(&self) -> Subscription<Message> {
         let tick = time::every(Duration::from_secs(2)).map(|_| Message::Tick);
+        // While recording a shortcut, listen for the next key press that no text field took.
+        let tick = if self.kb.recording { Subscription::batch([tick, iced::event::listen_with(|event, status, _| match (event, status) {
+            (iced::Event::Keyboard(iced::keyboard::Event::KeyPressed { key, modifiers, .. }), iced::event::Status::Ignored) => Some(Message::KbKey(key, modifiers)),
+            _ => None,
+        })]) } else { tick };
         // Frames are only requested while something is actually moving, so an idle window costs nothing.
         if self.animating(Instant::now()) {
             Subscription::batch([tick, window::frames().map(Message::Frame)])
@@ -772,6 +799,7 @@ impl App {
             Page::Controls => self.controls_page(),
             Page::Metrics => self.metrics_page(),
             Page::Sensors => self.sensors_page(),
+            Page::Shortcuts => self.shortcuts_page(),
             Page::Laptop => self.laptop_page(),
         };
         let t = self.page_anim.interpolate_with(|v| v, self.now);
@@ -790,7 +818,12 @@ impl App {
             Some(Value::Text(s)) => s.clone(),
             _ => "This laptop".into(),
         };
-        let mut left = row![canvas(Bolt).width(34).height(34), text("IdeaPad Control").size(21)].spacing(10).align_y(Alignment::Center);
+        let narrow = width < 1100.0;
+        let mut left = row![canvas(Bolt).width(34).height(34)].spacing(10).align_y(Alignment::Center);
+        // Below this the five tabs and the title no longer fit side by side: keep just the logo.
+        if width >= 980.0 {
+            left = left.push(text("IdeaPad Control").size(21).wrapping(Wrapping::None));
+        }
         if width >= 1050.0 {
             left = left.push(container(text(product).size(12).font(MONO).color(MUTED).wrapping(Wrapping::None)).padding([4, 9]).style(theme::chip));
         }
@@ -799,7 +832,7 @@ impl App {
             .iter()
             .map(|(page, name)| {
                 let selected = self.page == *page;
-                let b = button(text(*name).size(14)).padding([7, 16]).style(theme::nav_glow(self.glow("page", name, selected)));
+                let b = button(text(*name).size(14).wrapping(Wrapping::None)).padding([7, if narrow { 11 } else { 16 }]).style(theme::nav_glow(self.glow("page", name, selected)));
                 if selected { b } else { b.on_press(Message::Page(*page)) }.into()
             })
             .collect();
@@ -816,9 +849,9 @@ impl App {
             quick = quick.push(text("|").size(13).color(FAINT)).push(text(format!("{left} left")).size(13).font(MONO).color(GREEN));
         }
         let daemon = if self.client.is_some() {
-            container(text("● Daemon connected").size(12).color(GREEN).wrapping(Wrapping::None)).padding([5, 12]).style(theme::pill_ok)
+            container(text(if narrow { "● Connected" } else { "● Daemon connected" }).size(12).color(GREEN).wrapping(Wrapping::None)).padding([5, 12]).style(theme::pill_ok)
         } else {
-            container(text("○ Daemon not running (read-only)").size(12).color(PEACH).wrapping(Wrapping::None)).padding([5, 12]).style(theme::pill_warn)
+            container(text(if narrow { "○ No daemon" } else { "○ Daemon not running (read-only)" }).size(12).color(PEACH).wrapping(Wrapping::None)).padding([5, 12]).style(theme::pill_warn)
         };
         let right = if width >= 840.0 {
             row![quick, daemon].spacing(16).align_y(Alignment::Center)
@@ -1848,6 +1881,103 @@ mod tests {
         let _ = a.update(Message::PresetSave);
         let _ = a.update(Message::PresetDelete("Gaming".into()));
         assert!(!a.busy, "no client, so nothing started");
+    }
+
+    fn kb_loaded(connected: bool, hypr_ok: bool) -> super::shortcuts::Loaded {
+        use ideapad_control_core::keybinds::{Bind, HyprBind};
+        super::shortcuts::Loaded {
+            binds: vec![Bind { action: "profile-cycle".into(), keys: "SUPER + F5".into() }],
+            hypr: if hypr_ok {
+                Ok(vec![HyprBind { modmask: 64, key: "F9".into(), description: "Lock screen".into(), dispatcher: "exec".into(), arg: "hyprlock".into(), submap: String::new() }])
+            } else {
+                Err("not running".into())
+            },
+            connected: connected.then(|| std::path::PathBuf::from("/home/u/.config/caelestia/hypr-user.lua")),
+        }
+    }
+
+    #[test]
+    fn the_shortcuts_page_renders_in_every_state() {
+        use iced::keyboard::{key::Named, Key, Modifiers};
+        let mut a = app();
+        let _ = a.update(Message::Page(Page::Shortcuts));
+        let _ = a.view(); // before anything has loaded
+        for (connected, hypr_ok) in [(false, true), (true, true), (false, false), (true, false)] {
+            let _ = a.update(Message::KbLoaded(Box::new(kb_loaded(connected, hypr_ok))));
+            let _ = a.view();
+            let _ = a.update(Message::KbEdit("cpu-boost-toggle".into()));
+            for typed in ["", "SUPER + F6", "F6", "SUPER + F5", "super+f9", "nonsense +"] {
+                let _ = a.update(Message::KbInput(typed.into()));
+                let _ = a.view();
+            }
+            let _ = a.update(Message::KbRecord);
+            let _ = a.view();
+            let _ = a.update(Message::KbFilter("lock".into()));
+            let _ = a.view();
+            let _ = a.update(Message::KbCancel);
+        }
+        let _ = a.update(Message::KbKey(Key::Named(Named::F1), Modifiers::LOGO)); // ignored when not recording
+    }
+
+    #[test]
+    fn editing_a_shortcut_starts_from_its_current_keys_and_can_be_cancelled() {
+        let mut a = app();
+        let _ = a.update(Message::KbLoaded(Box::new(kb_loaded(true, true))));
+        let _ = a.update(Message::KbEdit("profile-cycle".into()));
+        assert_eq!((a.kb.edit.as_deref(), a.kb.input.as_str()), (Some("profile-cycle"), "SUPER + F5"));
+        let _ = a.update(Message::KbEdit("cpu-boost-toggle".into()));
+        assert_eq!(a.kb.input, "", "an action without a shortcut starts empty");
+        let _ = a.update(Message::KbCancel);
+        assert!(a.kb.edit.is_none() && !a.kb.recording);
+    }
+
+    #[test]
+    fn recording_takes_the_next_combination_and_escape_gives_up() {
+        use iced::keyboard::{key::Named, Key, Modifiers};
+        let mut a = app();
+        let _ = a.update(Message::KbLoaded(Box::new(kb_loaded(true, true))));
+        let _ = a.update(Message::KbEdit("cpu-boost-toggle".into()));
+        let _ = a.update(Message::KbKey(Key::Named(Named::F6), Modifiers::LOGO));
+        assert_eq!(a.kb.input, "", "keys are ignored until Record is pressed");
+        let _ = a.update(Message::KbRecord);
+        assert!(a.kb.recording);
+        let _ = a.update(Message::KbKey(Key::Named(Named::Super), Modifiers::LOGO));
+        assert!(a.kb.recording && a.kb.input.is_empty(), "a modifier alone keeps listening");
+        let _ = a.update(Message::KbKey(Key::Named(Named::F6), Modifiers::LOGO | Modifiers::CTRL));
+        assert_eq!(a.kb.input, "SUPER + CTRL + F6");
+        assert!(!a.kb.recording);
+        let _ = a.update(Message::KbRecord);
+        let _ = a.update(Message::KbKey(Key::Named(Named::Escape), Modifiers::empty()));
+        assert!(!a.kb.recording);
+        assert_eq!(a.kb.input, "SUPER + CTRL + F6", "Escape leaves what was there");
+    }
+
+    #[test]
+    fn saving_a_problem_combination_does_nothing() {
+        let mut a = app();
+        let _ = a.update(Message::KbLoaded(Box::new(kb_loaded(true, true))));
+        let _ = a.update(Message::KbEdit("cpu-boost-toggle".into()));
+        for bad in ["SUPER + F5", "SUPER + F9", "F6", ""] {
+            let _ = a.update(Message::KbInput(bad.into()));
+            let _ = a.update(Message::KbSave);
+            assert!(!a.busy, "{bad:?} must not start a save");
+            assert_eq!(a.kb.edit.as_deref(), Some("cpu-boost-toggle"));
+        }
+    }
+
+    #[test]
+    fn a_finished_save_closes_the_editor_and_reports() {
+        let mut a = app();
+        let _ = a.update(Message::KbLoaded(Box::new(kb_loaded(true, true))));
+        let _ = a.update(Message::KbEdit("cpu-boost-toggle".into()));
+        a.busy = true;
+        let _ = a.update(Message::KbSaved(Ok("Saved SUPER + F6".into())));
+        assert!(!a.busy && a.kb.edit.is_none());
+        assert_eq!(a.status, "Saved SUPER + F6");
+        a.busy = true;
+        let _ = a.update(Message::KbSaved(Err("disk full".into())));
+        assert!(!a.busy);
+        assert_eq!(a.status, "Not saved: disk full");
     }
 
     #[test]

@@ -1,3 +1,5 @@
+mod keys;
+
 use ideapad_control_client::{Bus, Client};
 use std::process::ExitCode;
 use ideapad_control_core::control::{all_controls, find_control};
@@ -10,6 +12,9 @@ USAGE:
     ideapad-control status [--json] [--root <dir>]
     ideapad-control report [--root <dir>]
     ideapad-control doctor [--bus system|session]
+    ideapad-control toggle <control>          flip an on/off control (also: auto)
+    ideapad-control cycle <control>           next value of a control (profile, kbd-backlight, ...)
+    ideapad-control keybinds [list|all [text]|actions|set <action> <keys> [--force]|remove <action>|apply|setup]
     ideapad-control controls [--direct] [--bus session] [--root <dir>]
     ideapad-control set <control> <value> [--dry-run] [--direct] [--bus session] [--root <dir>]
     ideapad-control auto [on|off|status] [--bus session]
@@ -39,6 +44,11 @@ answers, power-profiles-daemon is there, and that the service's sandbox lets it 
 this laptop's controls use. It changes nothing, needs no root, and exits 1 if something must be
 fixed.
 
+`keybinds` manages Hyprland keyboard shortcuts for this app's actions. Your own Hyprland config is
+never edited: the shortcuts are kept in ~/.config/ideapad-control and loaded by one line you add
+yourself (`keybinds setup` shows it). `keybinds all` lists every bind Hyprland has, and `set` refuses
+a combination something else already uses unless you pass --force. Keys look like SUPER + F5.
+
 `preset` works with bundles of settings (needs the daemon). `preset list` shows the built-in ones
 and yours; `preset apply Name` applies one with a single authorization, skipping anything this
 laptop lacks or that is already set (`--dry-run` shows what it would do). `preset save Name`
@@ -63,7 +73,7 @@ set before. Conservation mode is never touched. Off by default; `auto on` / `aut
 fn main() -> ExitCode {
     let mut args = std::env::args().skip(1);
     let cmd = match args.next() {
-        Some(c) if matches!(c.as_str(), "status" | "report" | "doctor" | "controls" | "set" | "auto" | "saver" | "insights" | "history" | "preset") => c,
+        Some(c) if matches!(c.as_str(), "status" | "report" | "doctor" | "controls" | "set" | "toggle" | "cycle" | "keybinds" | "__complete" | "auto" | "saver" | "insights" | "history" | "preset") => c,
         Some(c) if c == "-h" || c == "--help" => {
             print!("{USAGE}");
             return ExitCode::SUCCESS;
@@ -79,7 +89,7 @@ fn main() -> ExitCode {
     };
 
     let (mut json, mut dry_run, mut direct, mut root) = (false, false, false, None);
-    let (mut csv, mut window) = (false, 3600u64);
+    let (mut csv, mut window, mut force) = (false, 3600u64, false);
     let mut bus = Bus::System;
     let mut positional: Vec<String> = Vec::new();
     while let Some(a) = args.next() {
@@ -94,6 +104,7 @@ fn main() -> ExitCode {
                 }
             },
             "--dry-run" => dry_run = true,
+            "--force" => force = true,
             "--direct" => direct = true,
             "--bus" => match args.next().as_deref() {
                 Some("session") => bus = Bus::Session,
@@ -157,6 +168,10 @@ fn main() -> ExitCode {
                 ExitCode::SUCCESS
             }
         }
+        "toggle" => keys::step(ideapad_control_core::keybinds::Step::Toggle, &fs, client.as_ref(), &positional, dry_run),
+        "cycle" => keys::step(ideapad_control_core::keybinds::Step::Cycle, &fs, client.as_ref(), &positional, dry_run),
+        "keybinds" => keys::run(client.as_ref(), &positional, force),
+        "__complete" => keys::complete(client.as_ref(), positional.first().map(String::as_str)),
         "auto" => auto_power(client.as_ref(), &positional),
         "saver" => battery_saver(client.as_ref(), &positional),
         "preset" => preset(client.as_ref(), &positional, dry_run),

@@ -1,0 +1,81 @@
+#compdef ideapad-control
+# zsh completion for ideapad-control
+
+_ideapad_control_values() {
+    case $1 in
+        profile) print -l power-saver balanced performance ;;
+        conservation|cpu-boost|fn-lock|usb-charging) print -l on off ;;
+        charge-type) print -l fast standard long-life ;;
+        kbd-backlight) print -l off low high ;;
+    esac
+}
+
+_ideapad_control() {
+    local curcontext="$curcontext" state state_descr ret=1
+    typeset -A opt_args
+    local -a commands controls values
+    commands=(
+        'status:show all readings'
+        'report:print what this laptop exposes, to paste into an issue'
+        'doctor:find out why something does not work'
+        'controls:list the controls and their values'
+        'set:change a control'
+        'toggle:flip an on/off control'
+        'cycle:go to the next value of a control'
+        'keybinds:manage Hyprland keyboard shortcuts'
+        'auto:maximum performance while plugged in'
+        'saver:battery saver'
+        'preset:bundles of settings'
+        'insights:energy and usage summary'
+        'history:sensor history as CSV'
+    )
+    controls=(conservation profile charge-type cpu-boost kbd-backlight fn-lock usb-charging)
+
+    _arguments -C \
+        '--json[machine-readable output]' \
+        '--csv[CSV output]' \
+        '--window[history window]:seconds: ' \
+        '--dry-run[show what would change, change nothing]' \
+        '--force[take over a key combination another bind uses]' \
+        '--direct[do not use the daemon]' \
+        '--bus[which D-Bus bus]:bus:(system session)' \
+        '--root[use a fake sysfs tree (testing)]:directory:_files -/' \
+        '(- *)'{-h,--help}'[show help]' \
+        '1:command:->command' \
+        '*::argument:->argument' && ret=0
+
+    case $state in
+        command)
+            _describe -t commands 'ideapad-control command' commands && ret=0
+            ;;
+        argument)
+            case $words[1] in
+                set)
+                    case $CURRENT in
+                        2) _describe -t controls 'control' controls && ret=0 ;;
+                        3) values=(${(f)"$(_ideapad_control_values $words[2])"}); (( $#values )) && _describe -t values 'value' values && ret=0 ;;
+                    esac ;;
+                toggle) (( CURRENT == 2 )) && { values=(auto cpu-boost fn-lock usb-charging conservation); _describe -t controls 'control' values && ret=0 } ;;
+                cycle) (( CURRENT == 2 )) && { values=(profile kbd-backlight charge-type); _describe -t controls 'control' values && ret=0 } ;;
+                auto|saver) (( CURRENT == 2 )) && { values=(on off status); _describe 'mode' values && ret=0 } ;;
+                preset)
+                    case $CURRENT in
+                        2) values=(list apply save delete); _describe 'preset command' values && ret=0 ;;
+                        3) case $words[2] in
+                               apply|delete|save) values=(${(f)"$(ideapad-control __complete presets 2>/dev/null)"}); (( $#values )) && compadd -a values && ret=0 ;;
+                           esac ;;
+                        *) [[ $words[2] == save ]] && { values=(${^controls}=); compadd -S '' -a values && ret=0 } ;;
+                    esac ;;
+                keybinds)
+                    case $CURRENT in
+                        2) values=(list all actions set remove apply setup); _describe 'keybinds command' values && ret=0 ;;
+                        3) case $words[2] in
+                               set|remove) values=(${(f)"$(ideapad-control __complete actions 2>/dev/null)"}); (( $#values )) && compadd -a values && ret=0 ;;
+                           esac ;;
+                    esac ;;
+            esac ;;
+    esac
+    return ret
+}
+
+_ideapad_control "$@"

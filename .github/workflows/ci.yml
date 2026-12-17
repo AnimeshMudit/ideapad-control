@@ -54,6 +54,21 @@ jobs:
           head -1 report.md | grep -q "compatibility report"
           ! grep -qiE 'serial|uuid' report.md
 
+  # The completion scripts are plain text the build never touches, so check their syntax here.
+  completions:
+    name: Check the shell completions
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install zsh and fish
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq zsh fish
+      - name: Syntax check
+        run: |
+          bash -n packaging/completions/ideapad-control.bash
+          zsh -n packaging/completions/_ideapad-control
+          fish -n packaging/completions/ideapad-control.fish
+
   # The service file's write allow-list must stay valid systemd syntax.
   unit-file:
     name: Check the systemd unit

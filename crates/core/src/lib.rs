@@ -8,6 +8,7 @@ pub mod control;
 pub mod doctor;
 pub mod history;
 pub mod insights;
+pub mod keybinds;
 pub mod platform;
 pub mod presets;
 pub mod roles;

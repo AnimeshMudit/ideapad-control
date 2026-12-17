@@ -15,4 +15,7 @@ FILES=(
   "ideapad-controld.service|/etc/systemd/system/ideapad-controld.service|0644"
   "org.ideapadcontrol.Daemon1.conf|/etc/dbus-1/system.d/org.ideapadcontrol.Daemon1.conf|0644"
   "org.ideapadcontrol.policy|/usr/share/polkit-1/actions/org.ideapadcontrol.policy|0644"
+  "completions/ideapad-control.bash|/usr/local/share/bash-completion/completions/ideapad-control|0644"
+  "completions/_ideapad-control|/usr/local/share/zsh/site-functions/_ideapad-control|0644"
+  "completions/ideapad-control.fish|/usr/local/share/fish/vendor_completions.d/ideapad-control.fish|0644"
 )
