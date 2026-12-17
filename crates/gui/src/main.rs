@@ -24,6 +24,7 @@ mod theme;
 mod daemon_help;
 mod feedback;
 mod hotkeys;
+mod overview;
 mod settings;
 mod shortcuts;
 mod ui_state;
@@ -1117,7 +1118,7 @@ impl App {
 
     fn view_at(&self, lay: Layout) -> Element<'_, Message> {
         let content: Element<'_, Message> = match self.page {
-            Page::Overview => self.controls_page(lay),
+            Page::Overview => self.overview_page(lay),
             Page::Controls => self.controls_page(lay),
             Page::Insights => self.insights_page(lay),
             Page::Shortcuts => self.shortcuts_page(),
@@ -1289,7 +1290,7 @@ impl App {
         );
 
         let left = column![power, battery, cpu].spacing(16).width(if lay.two_columns() { Length::FillPortion(5) } else { Length::Fill });
-        let right = column![self.presets_panel(), self.auto_panel(lay), self.snapshot_panel()].spacing(16).width(if lay.two_columns() { Length::FillPortion(3) } else { Length::Fill });
+        let right = column![self.auto_panel(lay)].spacing(16).width(if lay.two_columns() { Length::FillPortion(3) } else { Length::Fill });
 
         let body: Element<'_, Message> = if lay.two_columns() { row![left, right].spacing(16).into() } else { column![left, right].spacing(16).into() };
         column![title, body].spacing(18).into()
@@ -1396,42 +1397,6 @@ impl App {
         panel(body)
     }
 
-    fn snapshot_panel(&self) -> Element<'_, Message> {
-        let fmt = |v: Option<f64>, unit: &str, prec: usize| v.map_or("n/a".to_string(), |v| format!("{v:.prec$} {unit}"));
-        let draw = match (self.float(&self.roles().battery_label("power draw")), self.text_of(&self.roles().battery_label("status")).as_str()) {
-            (Some(w), s) => format!("{w:.1} W {}", s.to_lowercase()),
-            (None, _) => "n/a".into(),
-        };
-        let tiles = column![
-            row![
-                stat_tile("CPU temp", fmt(self.float(self.roles().cpu_temp_label()), "°C", 0), theme::TEXT),
-                stat_tile("GPU temp", fmt(self.float(self.roles().gpu_temp_label()), "°C", 0), theme::TEXT)
-            ]
-            .spacing(10),
-            row![
-                stat_tile("Battery", fmt(self.float(&self.roles().battery_label("charge")), "%", 0), GREEN),
-                stat_tile("Health", fmt(self.float(&self.roles().battery_label("health")), "%", 0), theme::TEXT)
-            ]
-            .spacing(10),
-        ]
-        .spacing(10);
-
-        panel(
-            column![
-                row![
-                    text("Live snapshot").size(theme::ty::HEADING),
-                    space::horizontal(),
-                    button(text("View history").size(theme::ty::SMALL).color(AMBER)).padding([3, 6]).style(theme::ghost).on_press(Message::OpenCharts),
-                ]
-                .align_y(Alignment::Center),
-                tiles,
-                container(space::vertical()).width(Length::Fill).height(1).style(theme::line),
-                row![text("Battery draw").size(theme::ty::SMALL).font(MONO).color(MUTED), space::horizontal(), text(draw).size(theme::ty::SMALL).font(MONO)],
-            ]
-            .spacing(12),
-        )
-    }
-
     /// Why a control cannot be shown: the daemon is off, or this laptop's kernel does not offer it.
     fn unavailable(&self) -> &'static str {
         unavailable_text(self.client.is_some())
@@ -1526,7 +1491,17 @@ impl App {
             InsightsView::Charts => self.metrics_page(lay),
             InsightsView::Readings => self.sensors_page(),
         };
-        column![row![switch], content].spacing(18).into()
+        let title = row![
+            column![
+                text("Insights").size(theme::ty::TITLE),
+                text("How the laptop has been behaving, and every reading it reports.").size(theme::ty::SMALL).color(MUTED),
+            ]
+            .spacing(4)
+            .width(Length::Fill),
+            switch,
+        ]
+        .align_y(Alignment::Center);
+        column![title, content].spacing(18).into()
     }
 
     fn metrics_page(&self, lay: Layout) -> Element<'_, Message> {

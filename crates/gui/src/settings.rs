@@ -46,7 +46,7 @@ impl App {
     fn settings_checks(&self, lay: Layout) -> Element<'_, Message> {
         let run = button(text(if self.diag_busy { "Checking…" } else { "Run the checks" }).size(theme::ty::SMALL)).padding([7, 14]).style(theme::chip_button(false));
         let run = if self.diag_busy { run } else { run.on_press(Message::Diagnose) };
-        let mut body = column![lay.head("Health checks", "Is everything installed, running and allowed to do its job? The same checks as `ideapad-control doctor`.", run.into())].spacing(12);
+        let mut body = column![lay.head("Health checks", "Is everything installed, running and allowed to do its job? The same checks as the ideapad-control doctor command.", run.into())].spacing(12);
         match &self.diag {
             Some(checks) => body = body.push(checks_list(checks)),
             None => body = body.push(text("Not run yet.").size(theme::ty::SMALL).color(FAINT)),
