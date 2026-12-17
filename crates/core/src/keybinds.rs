@@ -9,6 +9,7 @@
 //! the Hyprland side goes through [`Runner`] so tests never need a compositor.
 
 use crate::control::Runner;
+use crate::keybind_text as text;
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
@@ -798,45 +799,64 @@ fn builtin_text(name: &str, args: &[String]) -> String {
     }
 }
 
-fn lua_text(src: &str, first: u32, last: u32, ups: &[(String, String)], read: &dyn Fn(&str) -> Option<String>) -> String {
+/// What a bind does: a sentence a non-programmer can read, and the technical text it came from.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Explained {
+    pub plain: String,
+    pub technical: String,
+}
+
+impl Explained {
+    fn same(text: String) -> Explained {
+        Explained { plain: text.clone(), technical: text }
+    }
+}
+
+fn lua_explained(src: &str, first: u32, last: u32, ups: &[(String, String)], read: &dyn Fn(&str) -> Option<String>) -> Explained {
+    let file = src.rsplit('/').next().unwrap_or(src);
     let body = (first > 0 && last >= first)
         .then(|| read(src))
         .flatten()
         .map(|file| file.lines().skip(first as usize - 1).take((last - first + 1) as usize).collect::<Vec<_>>().join("\n"))
         .unwrap_or_default();
-    let mut text = if body.is_empty() {
-        format!("Lua function ({}:{first})", src.rsplit('/').next().unwrap_or(src))
+    let calls = if body.is_empty() { Vec::new() } else { dsp_calls(&body) };
+    let mut technical = if body.is_empty() {
+        format!("Lua function ({file}:{first})")
+    } else if calls.is_empty() {
+        let code: Vec<&str> = body.lines().map(str::trim).filter(|l| !l.is_empty() && !l.starts_with("--")).collect();
+        let text = shorten(squash(&code.join(" ")), 110);
+        if text.is_empty() { format!("Lua function ({file}:{first})") } else { text }
     } else {
-        let calls = dsp_calls(&body);
-        if calls.is_empty() {
-            let code: Vec<&str> = body.lines().map(str::trim).filter(|l| !l.is_empty() && !l.starts_with("--")).collect();
-            let text = shorten(squash(&code.join(" ")), 110);
-            if text.is_empty() { format!("Lua function ({}:{first})", src.rsplit('/').next().unwrap_or(src)) } else { text }
-        } else {
-            let more = calls.len().saturating_sub(3);
-            let mut text = calls.iter().take(3).map(|(n, a)| call_text(n, a)).collect::<Vec<_>>().join("; ");
-            if more > 0 {
-                text.push_str(&format!("; and {more} more"));
-            }
-            shorten(text, 160)
+        let more = calls.len().saturating_sub(3);
+        let mut text = calls.iter().take(3).map(|(n, a)| call_text(n, a)).collect::<Vec<_>>().join("; ");
+        if more > 0 {
+            text.push_str(&format!("; and {more} more"));
         }
+        shorten(text, 160)
     };
     if !ups.is_empty() {
         let shown: Vec<String> = ups.iter().take(4).map(|(n, v)| format!("{n}={v}")).collect();
-        text.push_str(&format!(" ({})", shown.join(", ")));
+        technical.push_str(&format!(" ({})", shown.join(", ")));
     }
-    text
+    let plain = text::lua(&calls, ups).unwrap_or_else(|| format!("A custom action from your Hyprland config ({file}, line {first})"));
+    Explained { plain, technical }
 }
 
 /// What a bind does, in words: its description if it has one, else what its action is.
-pub fn explain(b: &HyprBind, info: Option<&RefInfo>, read: &dyn Fn(&str) -> Option<String>) -> String {
+pub fn explain(b: &HyprBind, info: Option<&RefInfo>, read: &dyn Fn(&str) -> Option<String>) -> Explained {
     if !b.description.is_empty() {
-        return b.description.clone();
+        return Explained::same(b.description.clone());
     }
     match info {
-        Some(RefInfo::Builtin { args }) => builtin_text(b.dispatcher_name(), args),
-        Some(RefInfo::Lua { src, first, last, ups }) => lua_text(src, *first, *last, ups, read),
-        None => b.summary(),
+        Some(RefInfo::Builtin { args }) => {
+            let technical = builtin_text(b.dispatcher_name(), args);
+            Explained { plain: text::builtin(b.dispatcher_name(), args).unwrap_or_else(|| technical.clone()), technical }
+        }
+        Some(RefInfo::Lua { src, first, last, ups }) => lua_explained(src, *first, *last, ups, read),
+        None => {
+            let technical = b.summary();
+            Explained { plain: text::classic(&b.dispatcher, &b.arg).unwrap_or_else(|| technical.clone()), technical }
+        }
     }
 }
 
@@ -854,7 +874,7 @@ pub fn read_lua_source(path: &str) -> Option<String> {
 
 /// One explanation per bind, in the same order. A single read-only `hyprctl repl` call asks
 /// Hyprland about every Lua-made bind; if that fails the plain summaries are used.
-pub fn explain_all(runner: &dyn Runner, binds: &[HyprBind], read: &dyn Fn(&str) -> Option<String>) -> Vec<String> {
+pub fn explain_all(runner: &dyn Runner, binds: &[HyprBind], read: &dyn Fn(&str) -> Option<String>) -> Vec<Explained> {
     let mut refs: Vec<u32> = binds.iter().filter_map(HyprBind::lua_ref).collect();
     refs.sort_unstable();
     refs.dedup();
@@ -1334,26 +1354,31 @@ mod tests {
         assert!(parse_introspection("garbage\nF\tx\n").is_empty());
     }
 
+    /// The technical text of an explanation (the original, code-like form).
+    fn tech(b: &HyprBind, info: Option<&RefInfo>, read: &dyn Fn(&str) -> Option<String>) -> String {
+        explain(b, info, read).technical
+    }
+
     #[test]
     fn binds_are_explained_in_words() {
         let m = parse_introspection(REAL);
         let src = source();
         let read = |p: &str| (p.ends_with("keybinds.lua")).then(|| src.clone());
-        assert_eq!(explain(&hb("", "HL.Dispatcher(global)", "14"), m.get(&14), &read), "Global shortcut caelestia:launcher");
-        assert_eq!(explain(&hb("", "HL.Dispatcher(exec_cmd)", "33"), m.get(&33), &read), "Run: caelestia shell -k");
-        assert_eq!(explain(&hb("", "function: 0x1", "30"), m.get(&30), &read), "Run: caelestia shell -d; Global shortcut caelestia:lock");
-        assert_eq!(explain(&hb("My own bind", "HL.Dispatcher(exec_cmd)", "33"), m.get(&33), &read), "My own bind", "a description always wins");
-        assert_eq!(explain(&hb("", "exec", "kitty"), None, &read), "exec kitty", "classic binds need no introspection");
-        assert_eq!(explain(&hb("", "function: 0x1", "99"), None, &read), "Lua function", "nothing known: say so plainly");
+        assert_eq!(tech(&hb("", "HL.Dispatcher(global)", "14"), m.get(&14), &read), "Global shortcut caelestia:launcher");
+        assert_eq!(tech(&hb("", "HL.Dispatcher(exec_cmd)", "33"), m.get(&33), &read), "Run: caelestia shell -k");
+        assert_eq!(tech(&hb("", "function: 0x1", "30"), m.get(&30), &read), "Run: caelestia shell -d; Global shortcut caelestia:lock");
+        assert_eq!(tech(&hb("My own bind", "HL.Dispatcher(exec_cmd)", "33"), m.get(&33), &read), "My own bind", "a description always wins");
+        assert_eq!(tech(&hb("", "exec", "kitty"), None, &read), "exec kitty", "classic binds need no introspection");
+        assert_eq!(tech(&hb("", "function: 0x1", "99"), None, &read), "Lua function", "nothing known: say so plainly");
         // The source cannot be read: still say where it is.
-        assert_eq!(explain(&hb("", "function: 0x1", "30"), m.get(&30), &|_| None), "Lua function (keybinds.lua:70)");
+        assert_eq!(tech(&hb("", "function: 0x1", "30"), m.get(&30), &|_| None), "Lua function (keybinds.lua:70)");
     }
 
     #[test]
     fn a_function_that_captured_values_shows_them() {
         let info = RefInfo::Lua { src: "/c/k.lua".into(), first: 2, last: 4, ups: vec![("i".into(), "3".into()), ("key".into(), "3".into())] };
         let src = "x\nfunction()\n  hl.dispatch(hl.dsp.focus({ workspace = i }))\nend\n".to_string();
-        let got = explain(&hb("", "function: 0x1", "5"), Some(&info), &|_| Some(src.clone()));
+        let got = tech(&hb("", "function: 0x1", "5"), Some(&info), &|_| Some(src.clone()));
         assert_eq!(got, "focus({ workspace = i }) (i=3, key=3)");
     }
 
@@ -1371,14 +1396,14 @@ mod tests {
         let m = parse_introspection("F\t5\tLua\t/c/k.lua\t1\t5\nU\t5\trange\t\nU\t5\ti\t1\n");
         assert_eq!(m[&5], RefInfo::Lua { src: "/c/k.lua".into(), first: 1, last: 5, ups: vec![("i".into(), "1".into())] }, "the empty `range` is dropped");
         let src = "function()\n hl.dsp.focus({workspace=1})\n hl.dsp.window.move({workspace=1})\n hl.dsp.layout('a')\n hl.dsp.layout('b')\nend\n".to_string();
-        let got = explain(&hb("", "function: 0x1", "5"), m.get(&5), &|_| Some(src.clone()));
+        let got = tech(&hb("", "function: 0x1", "5"), m.get(&5), &|_| Some(src.clone()));
         assert_eq!(got, "focus({workspace=1}); window.move({workspace=1}); layout('a'); and 1 more (i=1)");
     }
 
     #[test]
     fn a_function_whose_lines_are_only_comments_is_still_labelled() {
         let info = RefInfo::Lua { src: "/c/keybinds.lua".into(), first: 1, last: 2, ups: vec![("i".into(), "1".into())] };
-        let got = explain(&hb("", "function: 0x1", "5"), Some(&info), &|_| Some("-- nothing\n\n".to_string()));
+        let got = tech(&hb("", "function: 0x1", "5"), Some(&info), &|_| Some("-- nothing\n\n".to_string()));
         assert_eq!(got, "Lua function (keybinds.lua:1) (i=1)");
     }
 
@@ -1386,11 +1411,11 @@ mod tests {
     fn code_without_dispatcher_calls_is_shown_compactly_and_long_text_is_cut() {
         let info = RefInfo::Lua { src: "/c/k.lua".into(), first: 1, last: 4, ups: vec![] };
         let src = "function()\n  -- a comment\n  local x = compute()   \nend".to_string();
-        let got = explain(&hb("", "function: 0x1", "5"), Some(&info), &|_| Some(src.clone()));
+        let got = tech(&hb("", "function: 0x1", "5"), Some(&info), &|_| Some(src.clone()));
         assert_eq!(got, "function() local x = compute() end");
         let long = format!("function()\n{}\nend", "do_something_long() ".repeat(20));
         let info = RefInfo::Lua { src: "/c/k.lua".into(), first: 1, last: 3, ups: vec![] };
-        let got = explain(&hb("", "function: 0x1", "5"), Some(&info), &|_| Some(long.clone()));
+        let got = tech(&hb("", "function: 0x1", "5"), Some(&info), &|_| Some(long.clone()));
         assert!(got.chars().count() <= 110 && got.ends_with('…'), "{got}");
     }
 
@@ -1399,14 +1424,14 @@ mod tests {
         let binds = vec![hb("", "HL.Dispatcher(global)", "14"), hb("", "exec", "kitty"), hb("", "function: 0x1", "30"), hb("", "HL.Dispatcher(global)", "14")];
         let f = Fake { calls: RefCell::new(vec![]), reply: Ok(REAL.into()) };
         let src = source();
-        let out = explain_all(&f, &binds, &|_| Some(src.clone()));
+        let out: Vec<String> = explain_all(&f, &binds, &|_| Some(src.clone())).into_iter().map(|e| e.technical).collect();
         assert_eq!(out, vec!["Global shortcut caelestia:launcher", "exec kitty", "Run: caelestia shell -d; Global shortcut caelestia:lock", "Global shortcut caelestia:launcher"]);
         let calls = f.calls.borrow();
         assert_eq!(calls.len(), 1, "one call for everything");
         assert_eq!(calls[0][..2], ["hyprctl".to_string(), "repl".to_string()]);
         assert!(calls[0][2].starts_with("local ids = {14,30}\n"), "numbers once each, sorted");
         let down = Fake { calls: RefCell::new(vec![]), reply: Err("no hyprctl".into()) };
-        assert_eq!(explain_all(&down, &binds, &|_| None)[0], "global", "falls back to the plain summary");
+        assert_eq!(explain_all(&down, &binds, &|_| None)[0].technical, "global", "falls back to the plain summary");
         assert!(explain_all(&down, &[hb("", "exec", "x")], &|_| None).len() == 1);
         assert_eq!(down.calls.borrow().len(), 1, "no call at all when there is nothing Lua-made to ask about");
     }
@@ -1421,5 +1446,54 @@ mod tests {
         assert_eq!(read_lua_source(d.path().join("k.txt").to_str().unwrap()), None);
         assert_eq!(read_lua_source("relative/k.lua"), None);
         assert_eq!(read_lua_source("/definitely/missing.lua"), None);
+    }
+
+    // ----------------------------------------------------- plain-language text
+
+    #[test]
+    fn a_real_caelestia_workspace_bind_reads_as_plain_english_with_the_code_kept_aside() {
+        // Calls and captured values exactly as Hyprland reported them for `SUPER + 3`.
+        let info = RefInfo::Lua { src: "/c/k.lua".into(), first: 1, last: 5, ups: vec![("i".into(), "3".into()), ("action".into(), "focus".into())] };
+        let src = "function()\n hl.dispatch(hl.dsp.window.move({ workspace = z }))\n hl.dispatch(hl.dsp.window.move({ workspace = z, follow = false }))\n hl.dispatch(hl.dsp.focus({ workspace = z }))\nend\n".to_string();
+        let e = explain(&hb("", "function: 0x1", "9"), Some(&info), &|_| Some(src.clone()));
+        assert_eq!(e.plain, "Go to workspace 3");
+        assert!(e.technical.contains("window.move") && e.technical.contains("action=focus"), "{}", e.technical);
+    }
+
+    #[test]
+    fn real_built_in_binds_read_as_plain_english() {
+        let m = parse_introspection(REAL);
+        let read = |_: &str| None;
+        assert_eq!(explain(&hb("", "HL.Dispatcher(global)", "14"), m.get(&14), &read).plain, "Open the app launcher");
+        assert_eq!(explain(&hb("", "HL.Dispatcher(exec_cmd)", "33"), m.get(&33), &read).plain, "Stop the desktop shell (Caelestia)");
+        assert_eq!(explain(&hb("", "HL.Dispatcher(exec_cmd)", "33"), m.get(&33), &read).technical, "Run: caelestia shell -k");
+        let src = source();
+        let s = |p: &str| p.ends_with("keybinds.lua").then(|| src.clone());
+        assert_eq!(explain(&hb("", "function: 0x1", "30"), m.get(&30), &s).plain, "Start the desktop shell (Caelestia); Lock the screen");
+        assert_eq!(explain(&hb("", "exec", "kitty"), None, &read).plain, "Open the terminal");
+        assert_eq!(explain(&hb("", "focus", "+1"), None, &read).plain, "Go to the next workspace");
+    }
+
+    #[test]
+    fn a_function_we_cannot_translate_is_never_shown_as_code() {
+        let info = RefInfo::Lua { src: "/c/my.lua".into(), first: 7, last: 9, ups: vec![] };
+        let src = "\n\n\n\n\n\nfunction()\n  do_something_odd(x, y)\nend\n".to_string();
+        let e = explain(&hb("", "function: 0x1", "9"), Some(&info), &|_| Some(src.clone()));
+        assert_eq!(e.plain, "A custom action from your Hyprland config (my.lua, line 7)");
+        assert!(e.technical.contains("do_something_odd"), "the code is still there for whoever wants it: {}", e.technical);
+        let unread = explain(&hb("", "function: 0x1", "9"), Some(&info), &|_| None);
+        assert_eq!(unread.plain, "A custom action from your Hyprland config (my.lua, line 7)");
+    }
+
+    #[test]
+    fn your_own_descriptions_and_this_apps_binds_are_left_as_written() {
+        let e = explain(&hb("IdeaPad Control: Next power profile", "HL.Dispatcher(exec_cmd)", "5"), None, &|_| None);
+        assert_eq!((e.plain.as_str(), e.technical.as_str()), ("IdeaPad Control: Next power profile", "IdeaPad Control: Next power profile"));
+    }
+
+    #[test]
+    fn an_unrecognised_classic_bind_falls_back_to_the_technical_summary() {
+        let e = explain(&hb("", "mystery", ""), None, &|_| None);
+        assert_eq!((e.plain.as_str(), e.technical.as_str()), ("mystery", "mystery"));
     }
 }

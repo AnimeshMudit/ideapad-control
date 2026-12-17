@@ -34,7 +34,7 @@ USAGE:
     ideapad-control doctor [--bus system|session]
     ideapad-control toggle <control>          flip an on/off control (also: auto)
     ideapad-control cycle <control>           next value of a control (profile, kbd-backlight, ...)
-    ideapad-control keybinds [list|all [text]|actions|setup|apply|reload]
+    ideapad-control keybinds [list|all [text] [--details]|actions|setup|apply|reload]
     ideapad-control keybinds set <action> <keys> [--force]      bind one of this app's actions
     ideapad-control keybinds add <keys> <command> [--name <name>]   run any command on a free key
     ideapad-control keybinds change <keys> <command> [--name <name>]  take over a key Hyprland already uses
@@ -73,7 +73,8 @@ fixed.
 shortcuts are kept in ~/.config/ideapad-control and loaded by one line you add yourself (`keybinds
 setup` shows it), after your own binds, so they can also take over or switch off a key you already
 use (`change`, `disable`; `remove` hands it back at the next Hyprland reload). `keybinds all` lists
-every bind Hyprland has and says in words what each does. `set` and `add` refuse a combination
+every bind Hyprland has and says in plain words what each does (--details adds the technical form).
+`set` and `add` refuse a combination
 something else already uses (--force takes it over). Keys look like SUPER + F5; pass a command with
 flags as one quoted argument.
 
@@ -119,6 +120,7 @@ fn main() -> ExitCode {
     let (mut json, mut dry_run, mut direct, mut root) = (false, false, false, None);
     let (mut csv, mut window, mut force) = (false, 3600u64, false);
     let mut name: Option<String> = None;
+    let mut details = false;
     let mut bus = Bus::System;
     let mut positional: Vec<String> = Vec::new();
     while let Some(a) = args.next() {
@@ -134,6 +136,7 @@ fn main() -> ExitCode {
             },
             "--dry-run" => dry_run = true,
             "--force" => force = true,
+            "--details" => details = true,
             "--name" => match args.next() {
                 Some(n) => name = Some(n),
                 None => {
@@ -206,7 +209,7 @@ fn main() -> ExitCode {
         }
         "toggle" => keys::step(ideapad_control_core::keybinds::Step::Toggle, &fs, client.as_ref(), &positional, dry_run),
         "cycle" => keys::step(ideapad_control_core::keybinds::Step::Cycle, &fs, client.as_ref(), &positional, dry_run),
-        "keybinds" => keys::run(client.as_ref(), &positional, force, name.as_deref()),
+        "keybinds" => keys::run(client.as_ref(), &positional, force, name.as_deref(), details),
         "__complete" => keys::complete(client.as_ref(), positional.first().map(String::as_str)),
         "auto" => auto_power(client.as_ref(), &positional),
         "saver" => battery_saver(client.as_ref(), &positional),

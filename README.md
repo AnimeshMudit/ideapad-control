@@ -231,9 +231,10 @@ The **Shortcuts** page does three things:
 - **Your own shortcuts**: run any command on a key (`SUPER + K` for a program you use), or take over a
   shortcut you already have, for example make `SUPER + W` open Firefox instead of Brave, or switch a
   shortcut off.
-- **Everything Hyprland has bound**, with what each one does in words ("Run: caelestia shell -k",
-  "Global shortcut caelestia:launcher") instead of the opaque "Lua function" Hyprland reports. Each
-  row has **Change** (replace what it runs) and **Switch off**.
+- **Everything Hyprland has bound**, with what each one does in plain words ("Go to workspace 3",
+  "Turn the volume up", "Switch to the next window", "Lock the screen") instead of the opaque "Lua
+  function" Hyprland reports. Hover a line for the technical detail behind it. Each row has
+  **Change** (replace what it runs) and **Switch off**.
 
 Your own Hyprland config is never edited. Everything is kept in `~/.config/ideapad-control/`, written
 as a small Lua file and applied to the running session immediately. That file loads *after* your own
@@ -249,7 +250,8 @@ pcall(dofile, os.getenv("HOME") .. "/.config/ideapad-control/hyprland-binds.lua"
 From the command line:
 
 ```bash
-ideapad-control keybinds all lock                      # every Hyprland bind mentioning "lock", explained
+ideapad-control keybinds all lock                      # every Hyprland bind mentioning "lock", in plain words
+ideapad-control keybinds all --details                 # ...with the technical detail under each
 ideapad-control keybinds actions                       # this app's actions
 ideapad-control keybinds set profile-cycle "SUPER + F5"
 ideapad-control keybinds set preset:Gaming "SUPER + ALT + G"
@@ -266,9 +268,12 @@ you, through a shell, when you press the keys; pressing one of this app's action
 setting goes through the same authorization as the window does, remembered for a few minutes.
 
 How the explanations work: Hyprland's Lua runtime keeps, for every bind, the function behind it. The
-app asks it (read-only) for each function's arguments, or for its source file and line range, and
-reads those lines from your own config to say what they do. A function it cannot read is labelled
-"Lua function" with its file and line.
+app asks it (read-only) for each function's arguments, or for its source file and line range, reads
+those lines from your own config, and turns the ones it recognises (workspaces, windows, volume,
+brightness, media, scratchpads, groups, resizing, the common programs and the desktop shell's own
+actions) into a sentence. Anything it does not recognise is called "A custom action from your
+Hyprland config" with its file and line, never shown as code; the technical form is always in the
+hover text.
 
 This was written and tested against Hyprland 0.57.2 with its Lua config (Caelestia), and needs
 `hyprctl` on your path. Other versions and other compositors are untested or unsupported.

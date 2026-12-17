@@ -1903,7 +1903,12 @@ mod tests {
         config = config.with_custom(Custom::new("SUPER + Return", "", "", "Run: kitty").unwrap(), None).unwrap();
         super::shortcuts::Loaded {
             config,
-            explained: if hypr_ok { vec!["Lock screen".into(), "Run: app2unit -- brave".into(), "Run: kitty".into()] } else { vec![] },
+            explained: if hypr_ok {
+                let e = |plain: &str, technical: &str| ideapad_control_core::keybinds::Explained { plain: plain.into(), technical: technical.into() };
+                vec![e("Lock screen", "Lock screen"), e("Open the web browser (Brave)", "Run: app2unit -- brave"), e("Open the terminal", "Run: kitty")]
+            } else {
+                vec![]
+            },
             hypr: if hypr_ok { Ok(vec![hb(64, "F9", "Lock screen", "hyprlock"), hb(64, "W", "", "brave"), hb(64, "Return", "", "kitty")]) } else { Err("not running".into()) },
             connected: connected.then(|| std::path::PathBuf::from("/home/u/.config/caelestia/hypr-user.lua")),
         }
@@ -2016,7 +2021,7 @@ mod tests {
         let _ = a.update(Message::KbLoaded(Box::new(kb_loaded(true, true))));
         let _ = a.update(Message::KbChange(1)); // SUPER + W: "Run: app2unit -- brave"
         let e = a.kb.edit.clone().unwrap();
-        assert_eq!((e.keys.as_str(), e.replaces.as_str(), e.target), ("SUPER + W", "Run: app2unit -- brave", Target::Custom(None)));
+        assert_eq!((e.keys.as_str(), e.replaces.as_str(), e.target), ("SUPER + W", "Open the web browser (Brave)", Target::Custom(None)));
         let _ = a.update(Message::KbInput("SUPER + Q".into())); // keys are fixed while replacing; typing there is ignored by the view, but even if sent it would be re-checked
         let _ = a.update(Message::KbInput("SUPER + W".into()));
         assert!(custom_problem(a.kb.loaded.as_ref().unwrap(), a.kb.edit.as_ref().unwrap()).unwrap().contains("Type the command"));

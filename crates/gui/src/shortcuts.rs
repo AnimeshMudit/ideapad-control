@@ -10,7 +10,7 @@ use iced::keyboard::{key::Named, Key, Modifiers};
 use iced::widget::{button, column, container, row, text, text_input};
 use iced::{clipboard, Alignment, Element, Length, Task};
 use ideapad_control_core::control::SystemRunner;
-use ideapad_control_core::keybinds::{self, Action, Config, Custom, HyprBind};
+use ideapad_control_core::keybinds::{self, Action, Config, Custom, Explained, HyprBind};
 use std::path::PathBuf;
 
 /// Everything the page shows, read from disk and from Hyprland in one go.
@@ -19,8 +19,8 @@ pub struct Loaded {
     pub config: Config,
     /// Hyprland's binds, or why they could not be read (not running, `hyprctl` missing).
     pub hypr: Result<Vec<HyprBind>, String>,
-    /// What each of those binds does, in words (same order).
-    pub explained: Vec<String>,
+    /// What each of those binds does (same order): plain words, and the technical form.
+    pub explained: Vec<Explained>,
     /// The config file that already loads the generated shortcuts, if any.
     pub connected: Option<PathBuf>,
 }
@@ -159,8 +159,11 @@ pub fn combo(key: &Key, mods: Modifiers) -> Option<String> {
 // --------------------------------------------------------------- checking
 
 /// What Hyprland says the bind at this position of its list does (falls back to its plain summary).
-fn explain_at(loaded: &Loaded, index: usize, b: &HyprBind) -> String {
-    loaded.explained.get(index).cloned().unwrap_or_else(|| b.summary())
+fn explain_at(loaded: &Loaded, index: usize, b: &HyprBind) -> Explained {
+    loaded.explained.get(index).cloned().unwrap_or_else(|| {
+        let s = b.summary();
+        Explained { plain: s.clone(), technical: s }
+    })
 }
 
 /// What is already on this combination in Hyprland (not counting this app's own binds), in words.
@@ -168,7 +171,7 @@ fn used_by(loaded: &Loaded, canonical: &str) -> Option<String> {
     let hypr = loaded.hypr.as_ref().ok()?;
     let hit = keybinds::conflicts(canonical, hypr).into_iter().next()?;
     let index = hypr.iter().position(|b| std::ptr::eq(b, hit))?;
-    Some(explain_at(loaded, index, hit))
+    Some(explain_at(loaded, index, hit).plain)
 }
 
 /// What is wrong with binding `action` to `input`, if anything: not a valid combination, taken by
@@ -280,7 +283,7 @@ impl App {
                 let Some(l) = &self.kb.loaded else { return Task::none() };
                 let Some(b) = l.hypr.as_ref().ok().and_then(|h| h.get(index)) else { return Task::none() };
                 let keys = b.keys_text();
-                let replaces = explain_at(l, index, b);
+                let replaces = explain_at(l, index, b).plain;
                 let existing = l.config.customs.iter().find(|c| c.keys.eq_ignore_ascii_case(&keys)).cloned();
                 let editing = existing.as_ref().map(|c| c.keys.clone());
                 self.kb_open(Editor { target: Target::Custom(editing), keys, label: String::new(), command: existing.map(|c| c.command).unwrap_or_default(), replaces });
@@ -293,7 +296,7 @@ impl App {
                 let Some(l) = &self.kb.loaded else { return Task::none() };
                 let Some(b) = l.hypr.as_ref().ok().and_then(|h| h.get(index)) else { return Task::none() };
                 let keys = b.keys_text();
-                let replaces = explain_at(l, index, b);
+                let replaces = explain_at(l, index, b).plain;
                 let custom = match Custom::new(&keys, "", "", &replaces) {
                     Ok(c) => c,
                     Err(e) => {
@@ -602,7 +605,7 @@ impl App {
     fn kb_all_panel(&self, loaded: &Loaded) -> Element<'_, Message> {
         let mut body = column![
             row![
-                column![text("All Hyprland shortcuts").size(19), text("Everything Hyprland has bound right now, and what each one does. Yours from this app are marked. Change replaces what a shortcut runs; Switch off removes it.").size(12).color(MUTED)].spacing(2).width(Length::Fill),
+                column![text("All Hyprland shortcuts").size(19), text("Everything Hyprland has bound right now, and what each one does (hover a line for the technical detail). Yours from this app are marked. Change replaces what a shortcut runs; Switch off removes it.").size(12).color(MUTED)].spacing(2).width(Length::Fill),
                 text_input("Filter…", &self.kb.filter).on_input(Message::KbFilter).padding([8, 12]).size(13).width(Length::Fixed(220.0)),
                 button(text("Refresh").size(13)).padding([8, 14]).style(theme::chip_button(false)).on_press(Message::KbRefresh),
             ]
@@ -614,20 +617,27 @@ impl App {
             Err(_) => body = body.push(text("Hyprland is not reachable, so its shortcuts cannot be listed.").size(13).color(FAINT)),
             Ok(list) => {
                 let f = self.kb.filter.trim().to_ascii_lowercase();
-                let shown: Vec<(usize, &HyprBind, String)> = list
+                let shown: Vec<(usize, &HyprBind, Explained)> = list
                     .iter()
                     .enumerate()
                     .map(|(i, b)| (i, b, explain_at(loaded, i, b)))
-                    .filter(|(_, b, what)| f.is_empty() || format!("{} {what}", b.keys_text()).to_ascii_lowercase().contains(&f))
+                    .filter(|(_, b, what)| f.is_empty() || format!("{} {} {}", b.keys_text(), what.plain, what.technical).to_ascii_lowercase().contains(&f))
                     .collect();
                 body = body.push(text(format!("{} of {}", shown.len().min(MAX_ROWS), list.len())).size(12).color(MUTED));
                 for (i, b, what) in shown.into_iter().take(MAX_ROWS) {
                     let ours = b.is_ours();
                     let color = if ours { AMBER } else { TEXT };
                     let manageable = !ours && keybinds::parse_keys(&b.keys_text()).is_ok() && b.submap.is_empty();
+                    let said: Element<'_, Message> = text(what.plain.clone()).size(13).color(if ours { AMBER } else { TEXT }).into();
+                    // The technical form (what Hyprland itself reports) is one hover away.
+                    let said: Element<'_, Message> = if what.technical != what.plain {
+                        iced::widget::tooltip(said, container(text(what.technical.clone()).size(12).font(MONO)).padding([6, 10]).style(theme::inset), iced::widget::tooltip::Position::Bottom).into()
+                    } else {
+                        said
+                    };
                     let mut r = row![
                         text(b.keys_text()).size(12).font(MONO).color(color).width(Length::Fixed(230.0)),
-                        text(what).size(12).color(if ours { AMBER } else { MUTED }).width(Length::Fill),
+                        container(said).width(Length::Fill),
                     ]
                     .spacing(12)
                     .align_y(Alignment::Center);
@@ -708,6 +718,10 @@ mod tests {
         Bind { action: action.into(), keys: keys.into() }
     }
 
+    fn said(plain: &str, technical: &str) -> Explained {
+        Explained { plain: plain.into(), technical: technical.into() }
+    }
+
     fn editor(target: Target, keys: &str, command: &str, replaces: &str) -> Editor {
         Editor { target, keys: keys.into(), label: String::new(), command: command.into(), replaces: replaces.into() }
     }
@@ -730,29 +744,29 @@ mod tests {
     #[test]
     fn a_conflict_names_what_the_other_shortcut_does_in_words() {
         let mut l = loaded(vec![], Ok(vec![hypr(64, "W", ""), hypr(64, "F9", "Lock screen")]));
-        l.explained = vec!["Run: app2unit -- brave".into(), "Lock screen".into()];
+        l.explained = vec![said("Open the web browser (Brave)", "Run: app2unit -- brave"), said("Lock screen", "Lock screen")];
         let e = problem(&l, "cpu-boost-toggle", "SUPER + W").unwrap();
-        assert!(e.contains("already used by: Run: app2unit -- brave") && e.contains("Use Change"), "{e}");
+        assert!(e.contains("already used by: Open the web browser (Brave)") && e.contains("Use Change"), "plain words, not the command: {e}");
     }
 
     #[test]
     fn a_new_custom_shortcut_is_checked_before_saving() {
         let mut l = loaded(vec![bind("profile-cycle", "SUPER + F5")], Ok(vec![hypr(64, "W", "")]));
-        l.explained = vec!["Run: app2unit -- brave".into()];
+        l.explained = vec![said("Open the web browser (Brave)", "Run: app2unit -- brave")];
         let new = |keys: &str, cmd: &str| editor(Target::Custom(None), keys, cmd, "");
         assert_eq!(custom_problem(&l, &new("SUPER + K", "whatrust")), None);
         assert!(custom_problem(&l, &new("SUPER + K", "  ")).unwrap().contains("Type the command"));
         assert!(custom_problem(&l, &new("K", "whatrust")).unwrap().contains("needs a modifier"));
         assert!(custom_problem(&l, &new("SUPER + F5", "x")).unwrap().contains("already used for profile-cycle"));
         let e = custom_problem(&l, &new("SUPER + W", "firefox")).unwrap();
-        assert!(e.contains("already used by: Run: app2unit -- brave") && e.contains("Use Change"), "{e}");
+        assert!(e.contains("already used by: Open the web browser (Brave)") && e.contains("Use Change"), "{e}");
         assert!(custom_problem(&l, &new("SUPER + K", "a\nb")).unwrap().contains("line breaks"));
     }
 
     #[test]
     fn replacing_one_of_your_own_binds_is_allowed_because_you_chose_it() {
         let mut l = loaded(vec![], Ok(vec![hypr(64, "W", "")]));
-        l.explained = vec!["Run: app2unit -- brave".into()];
+        l.explained = vec![said("Open the web browser (Brave)", "Run: app2unit -- brave")];
         let change = editor(Target::Custom(None), "SUPER + W", "app2unit -- firefox", "Run: app2unit -- brave");
         assert_eq!(custom_problem(&l, &change), None);
         // But not onto a combination this app already uses for something else.

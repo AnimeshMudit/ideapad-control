@@ -88,11 +88,11 @@ fn print_setup(home: &std::path::Path) {
 }
 
 /// What each of Hyprland's binds does, in words (one entry per bind, same order).
-fn explain(list: &[HyprBind]) -> Vec<String> {
+fn explain(list: &[HyprBind]) -> Vec<keybinds::Explained> {
     keybinds::explain_all(&SystemRunner, list, &keybinds::read_lua_source)
 }
 
-pub fn run(client: Option<&Client>, args: &[String], force: bool, name: Option<&str>) -> ExitCode {
+pub fn run(client: Option<&Client>, args: &[String], force: bool, name: Option<&str>, details: bool) -> ExitCode {
     let Some(home) = home() else { return fail_msg("HOME is not set to an absolute path") };
     let config = keybinds::load(&home);
     let presets = preset_names(client);
@@ -143,8 +143,11 @@ pub fn run(client: Option<&Client>, args: &[String], force: bool, name: Option<&
                 let filter = args.get(1).map(|s| s.to_ascii_lowercase());
                 // Writing through a handle (not println!) so `| head` ends quietly instead of panicking.
                 let mut out = std::io::stdout().lock();
-                for (b, what) in list.iter().zip(&words).filter(|(b, w)| filter.as_ref().is_none_or(|f| format!("{} {w}", b.keys_text()).to_ascii_lowercase().contains(f))) {
-                    if writeln!(out, "{}{:<28} {}", if b.is_ours() { "* " } else { "  " }, b.keys_text(), what).is_err() {
+                for (b, what) in list.iter().zip(&words).filter(|(b, w)| filter.as_ref().is_none_or(|f| format!("{} {} {}", b.keys_text(), w.plain, w.technical).to_ascii_lowercase().contains(f))) {
+                    if writeln!(out, "{}{:<28} {}", if b.is_ours() { "* " } else { "  " }, b.keys_text(), what.plain).is_err() {
+                        return ExitCode::SUCCESS;
+                    }
+                    if details && what.technical != what.plain && writeln!(out, "  {:<28} ({})", "", what.technical).is_err() {
                         return ExitCode::SUCCESS;
                     }
                 }
@@ -252,7 +255,7 @@ fn replaced_text(canonical: &str) -> String {
     match keybinds::read_hypr_binds(&SystemRunner) {
         Ok(h) => {
             let hit: Vec<HyprBind> = keybinds::conflicts(canonical, &h).into_iter().cloned().collect();
-            explain(&hit).join("; ")
+            explain(&hit).into_iter().map(|e| e.plain).collect::<Vec<_>>().join("; ")
         }
         Err(_) => String::new(),
     }
@@ -269,9 +272,8 @@ fn refuse_conflict_hint(canonical: &str, force: bool, hint: &str) -> Option<Exit
             if clashes.is_empty() {
                 return None;
             }
-            for (c, what) in clashes.iter().zip(explain(&clashes)) {
-                let _ = c;
-                eprintln!("{canonical} is already used by: {what}");
+            for what in explain(&clashes) {
+                eprintln!("{canonical} is already used by: {}", what.plain);
             }
             if force {
                 None
