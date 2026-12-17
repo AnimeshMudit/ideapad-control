@@ -23,6 +23,7 @@ mod theme;
 
 mod daemon_help;
 mod feedback;
+mod help;
 mod hotkeys;
 mod overview;
 mod settings;
@@ -182,7 +183,16 @@ impl Layout {
 
     /// A panel heading: title and hint on the left, a control on the right (or under, if cramped).
     fn head<'a>(self, title: &'a str, hint: &'a str, right: Element<'a, Message>) -> Element<'a, Message> {
-        let words = column![text(title).size(theme::ty::HEADING), text(hint).size(theme::ty::SMALL).color(MUTED)].spacing(4);
+        self.head_help(title, "", hint, right)
+    }
+
+    /// Like [`Layout::head`], with a "?" after the title that explains `topic` (see help.rs).
+    fn head_help<'a>(self, title: &'a str, topic: &str, hint: &'a str, right: Element<'a, Message>) -> Element<'a, Message> {
+        let title_row: Element<'a, Message> = match help::icon(topic) {
+            Some(i) => row![text(title).size(theme::ty::HEADING), i].spacing(8).align_y(Alignment::Center).into(),
+            None => text(title).size(theme::ty::HEADING).into(),
+        };
+        let words = column![title_row, text(hint).size(theme::ty::SMALL).color(MUTED)].spacing(4);
         if self.stack_heads() {
             column![words, right].spacing(12).into()
         } else {
@@ -240,6 +250,8 @@ enum Message {
     OpenCharts,
     /// Settings: forget the remembered page and pins.
     ForgetState,
+    /// "Got it" on the first-run tips.
+    DismissTips,
     /// Switch between the charts and the readings on the Insights page.
     InsightsView(InsightsView),
     /// Put a control back to what it was (the Undo on a toast).
@@ -364,6 +376,8 @@ struct App {
     state_path: Option<PathBuf>,
     /// Which half of the Insights page is showing.
     insights: InsightsView,
+    /// The first-run tips on the Overview have been dismissed.
+    tips_done: bool,
 }
 
 fn unix_now() -> f64 {
@@ -383,12 +397,13 @@ impl App {
     /// Write the page and pins to disk (best effort; nothing happens without a state path).
     fn remember(&self) {
         if let Some(path) = &self.state_path {
-            let _ = ui_state::save(path, ui_state::PAGE_NAMES[self.page as usize], ui_state::VIEW_NAMES[self.insights as usize], &self.pins);
+            let _ = ui_state::save(path, ui_state::PAGE_NAMES[self.page as usize], ui_state::VIEW_NAMES[self.insights as usize], &self.pins, self.tips_done);
         }
     }
 
     /// Apply what was remembered from the last run.
     fn apply_saved(&mut self, saved: &ui_state::Saved) {
+        self.tips_done = saved.tips_done;
         if let Some(pins) = &saved.pins {
             self.pins = pins.clone();
             self.pins_seeded = true; // the saved list (even an empty one) is what you chose
@@ -475,6 +490,7 @@ impl App {
             diag_busy: false,
             state_path: None,
             insights: InsightsView::Charts,
+            tips_done: false,
         };
         // Remember the page and pins between runs (not in tests or developer screenshots).
         #[cfg(not(test))]
@@ -657,13 +673,19 @@ impl App {
                     None => Task::none(),
                 }
             }
+            Message::DismissTips => {
+                self.tips_done = true;
+                self.remember();
+                Task::none()
+            }
             Message::ForgetState => {
+                self.tips_done = false; // the tips come back too
                 self.pins.clear();
                 self.pins_seeded = false; // the defaults come back with the next reading
                 if let Some(path) = &self.state_path {
                     let _ = std::fs::remove_file(path);
                 }
-                self.status = "Forgot the remembered page and pins".into();
+                self.status = "Forgot the remembered page, pins and tips".into();
                 Task::none()
             }
             Message::OpenCharts => {
@@ -766,7 +788,7 @@ impl App {
                         self.status = if row.0 { "Auto power mode on".into() } else { "Auto power mode off".into() };
                         self.auto = Some(row);
                     }
-                    Err(e) => self.status = format!("Not changed: {e}"),
+                    Err(e) => self.status = format!("Not changed: {}", feedback::friendly(&e)),
                 }
                 match &self.client {
                     // Turning it on or off while plugged in changes real settings, so reload both.
@@ -803,7 +825,7 @@ impl App {
                         self.status = if row.0 { format!("Battery saver on at {}%", row.1) } else { "Battery saver off".into() };
                         self.saver = Some(row);
                     }
-                    Err(e) => self.status = format!("Not changed: {e}"),
+                    Err(e) => self.status = format!("Not changed: {}", feedback::friendly(&e)),
                 }
                 match &self.client {
                     Some(c) => Task::batch([Self::load_controls(c), Self::load_saver(c)]),
@@ -859,7 +881,7 @@ impl App {
                 self.status = match result {
                     Ok((changed, _, _)) if !changed.is_empty() => format!("{name} applied: {} changed", changed.len()),
                     Ok(_) => format!("{name}: everything already set"),
-                    Err(e) => format!("Not changed: {e}"),
+                    Err(e) => format!("Not changed: {}", feedback::friendly(&e)),
                 };
                 match &self.client {
                     Some(c) => Self::load_controls(c),
@@ -904,7 +926,7 @@ impl App {
                         }
                     }
                     Err(e) => {
-                        self.status = format!("Not saved: {e}");
+                        self.status = format!("Not saved: {}", feedback::friendly(&e));
                         Task::none()
                     }
                 }
@@ -938,7 +960,7 @@ impl App {
                 self.status = match result {
                     Ok((id, prev, cur, true)) => format!("{id}: {prev} → {cur}"),
                     Ok((id, _, cur, false)) => format!("{id}: already {cur}"),
-                    Err(e) => format!("Not changed: {e}"),
+                    Err(e) => format!("Not changed: {}", feedback::friendly(&e)),
                 };
                 match &self.client {
                     Some(c) => Self::load_controls(c),
@@ -1182,9 +1204,9 @@ impl App {
             quick = quick.push(text("|").size(theme::ty::SMALL).color(FAINT)).push(text(format!("{left} left")).size(theme::ty::SMALL).font(MONO).color(GREEN));
         }
         let daemon = if self.client.is_some() {
-            container(text(if narrow { "● Connected" } else { "● Daemon connected" }).size(theme::ty::SMALL).color(GREEN).wrapping(Wrapping::None)).padding([5, 12]).style(theme::pill_ok)
+            container(text(if narrow { "● Running" } else { "● Service running" }).size(theme::ty::SMALL).color(GREEN).wrapping(Wrapping::None)).padding([5, 12]).style(theme::pill_ok)
         } else {
-            container(text(if narrow { "○ No daemon" } else { "○ Daemon not running (read-only)" }).size(theme::ty::SMALL).color(PEACH).wrapping(Wrapping::None)).padding([5, 12]).style(theme::pill_warn)
+            container(text(if narrow { "○ Stopped" } else { "○ Service not running (read-only)" }).size(theme::ty::SMALL).color(PEACH).wrapping(Wrapping::None)).padding([5, 12]).style(theme::pill_warn)
         };
         let right = if width >= Layout::TOP_BAR_READOUT {
             row![quick, daemon].spacing(16).align_y(Alignment::Center)
@@ -1240,17 +1262,21 @@ impl App {
 
         let power = panel(
             column![
-                lay.head(
+                lay.head_help(
                     "Power profile",
+                    "profile",
                     "Applies to CPU and platform power limits through the system power profile service.",
                     self.segmented("profile", &[("Power saver", "power-saver"), ("Balanced", "balanced"), ("Performance", "performance")]),
                 ),
                 divider(),
                 {
-                    let mut tiles: Vec<Element<'_, Message>> = vec![info_tile("Governor", self.text_of("Governor")), info_tile("Energy preference", self.text_of("Energy preference"))];
+                    let mut tiles: Vec<Element<'_, Message>> = vec![
+                        info_tile_help("CPU speed policy", self.text_of("Governor"), "governor"),
+                        info_tile_help("Speed or saving", self.text_of("Energy preference"), "energy-pref"),
+                    ];
                     // AMD platforms report a power-management target; others have no such reading.
                     if self.reading("amd-pmf profile").is_some() {
-                        tiles.push(info_tile("Platform target", self.text_of("amd-pmf profile")));
+                        tiles.push(info_tile_help("Platform power mode", self.text_of("amd-pmf profile"), "platform-target"));
                     }
                     if lay.stack_tiles() { column(tiles).spacing(10).into() } else { Element::from(row(tiles).spacing(10)) }
                 },
@@ -1260,8 +1286,9 @@ impl App {
 
         let battery = panel(
             column![
-                lay.head(
+                lay.head_help(
                     "Battery & charging",
+                    "charge-type",
                     "Long life trades some runtime for a longer battery lifespan.",
                     self.segmented("charge-type", &[("Fast", "fast"), ("Standard", "standard"), ("Long life", "long-life")]),
                 ),
@@ -1279,7 +1306,10 @@ impl App {
                 divider(),
                 row![
                     column![
-                        text("Keyboard backlight").size(theme::ty::LABEL),
+                        match help::icon("kbd-backlight") {
+                            Some(i) => Element::from(row![text("Keyboard backlight").size(theme::ty::LABEL), i].spacing(8).align_y(Alignment::Center)),
+                            None => text("Keyboard backlight").size(theme::ty::LABEL).into(),
+                        },
                         text("Not remembered across reboots (the Fn key also controls it).").size(theme::ty::SMALL).color(MUTED),
                     ]
                     .spacing(3)
@@ -1345,7 +1375,7 @@ impl App {
         let (enabled, plugged, active) = self.auto.unwrap_or((false, false, false));
         let can = self.client.is_some() && !self.busy && self.auto.is_some();
         if self.auto.is_none() {
-            return panel(lay.head("Auto power mode", "Needs the daemon (reinstall it if this stays unavailable).", text("Not available").size(theme::ty::SMALL).color(FAINT).into()));
+            return panel(lay.head("Auto power mode", "Needs the background service. If this stays unavailable, run the health checks in Settings.", text("Not available").size(theme::ty::SMALL).color(FAINT).into()));
         }
         let switch = self.switch_widget("auto-power", enabled, can, Message::AutoToggle(!enabled));
         let mut state = if active {
@@ -1356,7 +1386,7 @@ impl App {
             "Off"
         };
         let mut body = column![
-            lay.head("Auto power mode", "Plug in for maximum performance. Unplug and your settings come back as they were.", switch),
+            lay.head_help("Auto power mode", "auto-power", "Plug in for maximum performance. Unplug and your settings come back as they were.", switch),
             divider(),
         ]
         .spacing(14);
@@ -1379,7 +1409,10 @@ impl App {
             body = body.push(
                 row![
                     column![
-                        text("Battery saver").size(theme::ty::LABEL),
+                        match help::icon("battery-saver") {
+                            Some(i) => Element::from(row![text("Battery saver").size(theme::ty::LABEL), i].spacing(8).align_y(Alignment::Center)),
+                            None => text("Battery saver").size(theme::ty::LABEL).into(),
+                        },
                         text("On battery, at this charge: Power saver with boost off. Plug in and it lifts.").size(theme::ty::SMALL).color(MUTED),
                     ]
                     .spacing(3)
@@ -1429,7 +1462,11 @@ impl App {
 
     /// A titled on/off setting with a switch.
     fn switch(&self, id: &'static str, name: &'static str, hint: &'static str) -> Element<'_, Message> {
-        let labels = column![text(name).size(theme::ty::LABEL), text(hint).size(theme::ty::SMALL).color(MUTED)].spacing(3).width(Length::Fill);
+        let name_row: Element<'_, Message> = match help::icon(id) {
+            Some(i) => row![text(name).size(theme::ty::LABEL), i].spacing(8).align_y(Alignment::Center).into(),
+            None => text(name).size(theme::ty::LABEL).into(),
+        };
+        let labels = column![name_row, text(hint).size(theme::ty::SMALL).color(MUTED)].spacing(3).width(Length::Fill);
         let Some(c) = self.control(id).filter(|c| c.4) else {
             return row![labels, text(self.unavailable()).size(theme::ty::SMALL).color(FAINT)].align_y(Alignment::Center).into();
         };
@@ -1520,17 +1557,17 @@ impl App {
             }
         };
         let health_sub = format!(
-            "{:.1} / {:.1} Wh · {} cycles",
+            "{:.1} Wh now, {:.1} Wh new · {} cycles",
             self.float(&self.roles().battery_label("full capacity")).unwrap_or(f64::NAN),
             self.float(&self.roles().battery_label("design capacity")).unwrap_or(f64::NAN),
             self.float(&self.roles().battery_label("cycles")).map_or("?".to_string(), |c| format!("{c:.0}")),
         );
         let cards: Vec<Element<'_, Message>> = vec![
-            metric_card("CPU", fmt(self.float(self.roles().cpu_temp_label()), "°C", 0), "Package temperature".into(), MUTED, PEACH),
-            metric_card("GPU", fmt(self.float(self.roles().gpu_temp_label()), "°C", 0), "Graphics".into(), MUTED, BLUE),
-            metric_card("GPU power", fmt(self.float(self.roles().gpu_power_label()), "W", 1), "Package draw".into(), MUTED, BLUE),
-            metric_card("Battery", fmt(self.float(&self.roles().battery_label("charge")), "%", 0), batt_sub, GREEN, GREEN),
-            metric_card("Health", fmt(self.float(&self.roles().battery_label("health")), "%", 0), health_sub, MUTED, GREEN),
+            metric_card("CPU", "", fmt(self.float(self.roles().cpu_temp_label()), "°C", 0), "Package temperature".into(), MUTED, PEACH),
+            metric_card("GPU", "", fmt(self.float(self.roles().gpu_temp_label()), "°C", 0), "Graphics".into(), MUTED, BLUE),
+            metric_card("GPU power", "gpu-power", fmt(self.float(self.roles().gpu_power_label()), "W", 1), "Package draw".into(), MUTED, BLUE),
+            metric_card("Battery", "", fmt(self.float(&self.roles().battery_label("charge")), "%", 0), batt_sub, GREEN, GREEN),
+            metric_card("Capacity", "health", fmt(self.float(&self.roles().battery_label("health")), "%", 0), health_sub, MUTED, GREEN),
         ];
         // As many cards per row as fit; a short last row is padded so the cards keep one width.
         let per_row = lay.cards_per_row();
@@ -1560,7 +1597,7 @@ impl App {
             .collect();
         let history_head = row![
             column![
-                text("Daemon history").size(21),
+                text("History").size(21),
                 text("Recorded in the background even while this window is closed. Gaps indicate sleep.").size(theme::ty::SMALL).color(MUTED),
             ]
             .spacing(3)
@@ -1570,7 +1607,7 @@ impl App {
         .align_y(Alignment::Center);
 
         let history: Element<'_, Message> = if self.client.is_none() {
-            panel(text("History is recorded by the daemon, which is not running.").size(theme::ty::BODY))
+            panel(text("History is recorded by the background service, which is not running.").size(theme::ty::BODY))
         } else if self.samples.is_empty() {
             panel(text("Waiting for the first samples (one is recorded every 10 seconds).").size(theme::ty::BODY))
         } else {
@@ -1635,9 +1672,9 @@ impl App {
 
     fn insights_panel(&self) -> Element<'_, Message> {
         let title = text("Energy and usage").size(17);
-        let hint = "Recorded by the daemon every few seconds, kept for 35 days. Energy used is only counted on battery, where the draw is measured.";
+        let hint = "Recorded by the background service every few seconds, kept for 35 days. Energy used is only counted on battery, where the draw is measured.";
         if self.client.is_none() {
-            return panel(column![title, text(hint).size(theme::ty::SMALL).color(MUTED), text("Usage is recorded by the daemon, which is not running.").size(theme::ty::BODY)].spacing(8));
+            return panel(column![title, text(hint).size(theme::ty::SMALL).color(MUTED), text("Usage is recorded by the background service, which is not running.").size(theme::ty::BODY)].spacing(8));
         }
         if self.usage.is_empty() {
             return panel(column![title, text(hint).size(theme::ty::SMALL).color(MUTED), text("Nothing recorded yet. Usage appears after a few minutes.").size(theme::ty::BODY)].spacing(8));
@@ -1719,7 +1756,7 @@ impl App {
     fn health_panel(&self) -> Element<'_, Message> {
         let hint = "Full capacity compared with the capacity the battery was designed for.";
         let Some(last) = self.health.last() else {
-            let msg = if self.client.is_none() { "Battery wear is tracked by the daemon, which is not running." } else { "No battery wear recorded yet." };
+            let msg = if self.client.is_none() { "Battery wear is tracked by the background service, which is not running." } else { "No battery wear recorded yet." };
             return panel(column![text("Battery health over time").size(17), text(hint).size(theme::ty::SMALL).color(MUTED), text(msg).size(theme::ty::BODY)].spacing(8));
         };
         let pct = if last.2 > 0.0 { last.1 * 100.0 / last.2 } else { f64::NAN };
@@ -1889,7 +1926,7 @@ fn value_color(v: &Value) -> Color {
 /// What to show where a control cannot be: with the daemon up the controls list is complete, so a
 /// missing one is something this laptop's kernel does not offer; with it down nothing is known.
 fn unavailable_text(daemon_up: bool) -> &'static str {
-    if daemon_up { "Not exposed by this laptop" } else { "Needs the daemon" }
+    if daemon_up { "Not exposed by this laptop" } else { "Needs the background service" }
 }
 
 fn panel<'a>(content: impl Into<Element<'a, Message>>) -> Element<'a, Message> {
@@ -1901,7 +1938,16 @@ fn divider<'a>() -> Element<'a, Message> {
 }
 
 fn info_tile<'a>(label: &'a str, value: String) -> Element<'a, Message> {
-    container(column![text(label).size(theme::ty::CAPTION).color(MUTED), text(value).size(theme::ty::BODY).font(MONO)].spacing(5))
+    info_tile_help(label, value, "")
+}
+
+/// A small labelled value, with a "?" explaining `topic` when there is one.
+fn info_tile_help<'a>(label: &'a str, value: String, topic: &str) -> Element<'a, Message> {
+    let label_row: Element<'a, Message> = match help::icon(topic) {
+        Some(i) => row![text(label).size(theme::ty::CAPTION).color(MUTED), i].spacing(6).align_y(Alignment::Center).into(),
+        None => text(label).size(theme::ty::CAPTION).color(MUTED).into(),
+    };
+    container(column![label_row, text(value).size(theme::ty::BODY).font(MONO)].spacing(5))
         .padding([10, 12])
         .width(Length::Fill)
         .style(theme::tile)
@@ -1916,10 +1962,14 @@ fn stat_tile<'a>(label: &'a str, value: String, color: Color) -> Element<'a, Mes
         .into()
 }
 
-fn metric_card<'a>(title: &'a str, value: String, sub: String, sub_color: Color, accent: Color) -> Element<'a, Message> {
+fn metric_card<'a>(title: &'a str, topic: &str, value: String, sub: String, sub_color: Color, accent: Color) -> Element<'a, Message> {
+    let mut head = row![text(title.to_uppercase()).size(theme::ty::CAPTION).color(MUTED)].spacing(6).align_y(Alignment::Center);
+    if let Some(i) = help::icon(topic) {
+        head = head.push(i);
+    }
     container(
         column![
-            row![text(title.to_uppercase()).size(theme::ty::CAPTION).color(MUTED), space::horizontal(), text("●").size(9).color(accent)].align_y(Alignment::Center),
+            head.push(space::horizontal()).push(text("●").size(9).color(accent)),
             text(value).size(theme::ty::TITLE),
             text(sub).size(theme::ty::SMALL).color(sub_color),
         ]
@@ -2134,6 +2184,29 @@ mod tests {
         assert!(a.diag.is_none());
         let _ = a.update(Message::CopyFix);
         assert!(a.status.contains("Copied"));
+    }
+
+    #[test]
+    fn the_first_run_tips_show_until_dismissed_and_are_remembered() {
+        let dir = std::env::temp_dir().join(format!("ideapad-gui-tips-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let file = super::ui_state::path(&dir);
+        let mut a = app();
+        a.state_path = Some(file.clone());
+        assert!(!a.tips_done, "a first run shows the tips");
+        a.page = Page::Overview;
+        let _ = a.view_at(super::Layout { width: 740.0 });
+        let _ = a.update(Message::DismissTips);
+        assert!(a.tips_done && super::ui_state::load(&file).tips_done, "dismissed, and written to disk");
+        let _ = a.view_at(super::Layout { width: 740.0 });
+        // The next run starts with them dismissed...
+        let mut b = app();
+        b.apply_saved(&super::ui_state::load(&file));
+        assert!(b.tips_done);
+        // ...until the user asks to forget what was remembered.
+        let _ = b.update(Message::ForgetState);
+        assert!(!b.tips_done, "Forget brings the tips back");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -2669,9 +2742,9 @@ mod tests {
 
     #[test]
     fn an_unavailable_control_says_why() {
-        assert_eq!(app().unavailable(), "Needs the daemon", "no daemon in tests");
+        assert_eq!(app().unavailable(), "Needs the background service", "no service in tests");
         assert_eq!(super::unavailable_text(true), "Not exposed by this laptop");
-        assert_eq!(super::unavailable_text(false), "Needs the daemon");
+        assert_eq!(super::unavailable_text(false), "Needs the background service");
     }
 
     #[test]

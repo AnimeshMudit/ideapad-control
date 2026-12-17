@@ -115,6 +115,36 @@ pub struct Confirm {
     pub then: Box<Message>,
 }
 
+/// An error as a sentence a person can act on. The raw text is written for programmers ("not authorized
+/// for org.ideapadcontrol.set-control", "wrote 'on' but read back 'off'"); anything not recognised is
+/// returned unchanged rather than guessed at.
+pub fn friendly(raw: &str) -> String {
+    let lower = raw.to_ascii_lowercase();
+    let has = |s: &str| lower.contains(s);
+    let said = if has("not authorized") || has("authorization check unavailable") || has("authorization was cancelled") || has("dismissed") && has("authoriz") {
+        "You did not authorize the change, or the authorization window was closed. Nothing was changed."
+    } else if has("could not be restored") {
+        "The laptop did not accept the change, and the previous setting could not be put back. Check that setting on the Controls page."
+    } else if has("read back") {
+        "The laptop did not accept the change, so the previous setting was kept."
+    } else if has("permission denied") {
+        "This needs permission the window does not have. Check that the background service is running (Settings, then Run the checks)."
+    } else if has("is not supported on this machine") {
+        "This laptop does not support that."
+    } else if has("is not valid for") || has("not a valid") {
+        "That value is not allowed for this setting."
+    } else if has("worker thread is not running") {
+        "The background service is having trouble. Run the checks in Settings."
+    } else if has("serviceunknown") || has("namehasnoowner") || has("not provided by any .service") || has("could not connect") {
+        "The background service is not running."
+    } else if has("powerprofilesctl") && (has("not found") || has("no such file")) {
+        "The system power profile service (power-profiles-daemon) is missing, so the power profile cannot be changed."
+    } else {
+        return raw.to_string();
+    };
+    said.to_string()
+}
+
 /// A preset that would turn on conservation mode (or the long-life charge limit, the same switch)
 /// stops the battery charging at about 60 %. That is a deliberate choice, so it is asked about.
 pub fn preset_needs_confirmation(steps: &[(String, String)]) -> bool {
@@ -183,6 +213,28 @@ mod tests {
 
     fn t0() -> Instant {
         Instant::now()
+    }
+
+    #[test]
+    fn raw_errors_become_sentences_a_person_can_act_on() {
+        for (raw, must_contain) in [
+            ("not authorized for org.ideapadcontrol.set-control", "did not authorize"),
+            ("authorization check unavailable", "did not authorize"),
+            ("wrote 'on' but read back 'off'; previous value restored", "previous setting was kept"),
+            ("wrote 'on' but read back 'off'; previous value could NOT be restored", "could not be put back"),
+            ("permission denied writing /sys/x/y; this needs root", "background service is running"),
+            ("'conservation' is not supported on this machine", "does not support"),
+            ("'x' is not valid for 'profile' (allowed: a, b)", "not allowed"),
+            ("worker thread is not running", "having trouble"),
+            ("org.freedesktop.DBus.Error.ServiceUnknown: The name is not activatable", "not running"),
+            ("powerprofilesctl: No such file or directory", "power-profiles-daemon"),
+        ] {
+            let said = friendly(raw);
+            assert!(said.contains(must_contain), "{raw:?} became {said:?}");
+            assert!(!said.contains("org.") && !said.contains("sysfs"), "no leftover plumbing: {said}");
+        }
+        assert_eq!(friendly("something nobody has seen before"), "something nobody has seen before", "unknown text is passed through, not invented");
+        assert_eq!(friendly(""), "");
     }
 
     #[test]

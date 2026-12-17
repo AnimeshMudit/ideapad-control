@@ -55,6 +55,21 @@ pub fn inset(_: &Theme) -> container::Style {
     container::Style { background: Some(Background::Color(INSET)), border: border(INSET_BORDER, 9.0), ..Default::default() }
 }
 
+/// The round "?" next to a label that explains it when hovered.
+pub fn help_mark(_: &Theme) -> container::Style {
+    container::Style { background: Some(Background::Color(INSET)), border: border(INSET_BORDER, 99.0), ..Default::default() }
+}
+
+/// The card that appears when a "?" is hovered.
+pub fn tip(_: &Theme) -> container::Style {
+    container::Style {
+        background: Some(Background::Color(PANEL)),
+        border: border(Color::from_rgb8(0x5a, 0x3d, 0x12), 10.0),
+        shadow: iced::Shadow { color: Color::from_rgba(0.0, 0.0, 0.0, 0.55), offset: iced::Vector::new(0.0, 4.0), blur_radius: 14.0 },
+        ..Default::default()
+    }
+}
+
 /// The banner under the top bar that says something needs attention.
 pub fn banner(_: &Theme) -> container::Style {
     container::Style {

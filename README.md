@@ -315,6 +315,11 @@ about, the window's keys, what it remembers, and the details of this laptop).
   Shortcuts pages, `Esc` closes whatever is open (a question, an editor, the checks, the cards).
 - **Remembered between runs:** the page you were on and the readings you pinned
   (`~/.config/ideapad-control/gui`).
+- **Plain language:** a small **?** next to a setting explains it in a sentence or two (hover it);
+  **Settings** lists the same explanations as a glossary for anyone who cannot hover. Error messages
+  say what to do ("You did not authorize the change, or the authorization window was closed"),
+  not what the program saw. The first time you open the window a short card on the Overview points
+  out the useful things; "Got it" hides it for good (Settings, Forget, brings it back).
 - **Narrow windows:** the layout adapts, down to about 500 px wide, because tiled windows are often
   half a screen.
 

@@ -15,7 +15,7 @@ Contrast is calculated, not judged by eye (WCAG 2.x ratios; 4.5 is the guideline
 | 3 | **Fixed in phase 1.** Faintest text colour was 3.3:1 on cards (guideline 4.5) and used ~19 times for real information; 11-13 px text ~115 times. | medium | phase 1 (done: new colours and a type scale) |
 | 4 | **Fixed in phase 3.** "Supported controls" shows internal ids (`kbd-backlight`, `charge-type`). | medium | phase 4 |
 | 5 | **Fixed in phase 1.** Quiet buttons ("Switch off", "Reload Hyprland", the X) look like plain text: no affordance. | medium | phase 1 |
-| 6 | Jargon: Governor, Energy preference, Platform target, amd-pmf, BAT0 draw, "Health 101 %" (looks like a bug). No hover help outside Shortcuts. | medium | phase 4 |
+| 6 | **Fixed in phase 4.** Jargon: Governor, Energy preference, Platform target, amd-pmf, BAT0 draw, "Health 101 %" (looks like a bug). No hover help outside Shortcuts. | medium | phase 4 |
 | **Fixed in phase 2.** 7 | A stopped daemon is signalled only by a small pill in the corner; features silently stop. | high | phase 2 (banner + built-in checks) |
 | **Fixed in phase 2.** 8 | Result of an action is one line of faint status text. | medium | phase 2 (toasts, undo) |
 | **Fixed in phase 2.** 9 | Presets that change conservation mode apply with no warning. | medium | phase 2 (confirmation) |
@@ -54,3 +54,17 @@ tertiary); every size is a named step of `theme::ty`.
   (found by a collision at about 1235 px during this phase).
 - Verified by tests (331) and by screenshots of every new page at half-screen and wider widths. Not verified: how the new
   structure feels to use day to day.
+
+## Phase 4 result
+- One catalogue of plain-language explanations (`help.rs`, 19 terms) feeds both a hover "?" beside each setting and a
+  glossary in Settings, so they cannot disagree; tests require every entry to be a complete sentence, short enough
+  to hover, and free of unexplained plumbing words (sysfs, ACPI, polkit, D-Bus, daemon).
+- Confusing labels renamed: Governor -> "CPU speed policy", Energy preference -> "Speed or saving", Platform target ->
+  "Platform power mode", Health -> "Capacity" (with "60.8 Wh now, 60.0 Wh new", which shows why it can read above 100%).
+  "Daemon" is "background service" everywhere a person reads it.
+- Errors: raw messages are translated into what happened and what to do (not authorized, change not accepted, not
+  supported, service not running, power-profiles-daemon missing); unknown text is passed through, not invented. A stale
+  core message ("needs root until the daemon exists (Phase 3)") was corrected.
+- First-run tips on the Overview, dismissible and remembered.
+- Verified by tests (339) and screenshots (tips card, "?" marks, renamed tiles, Capacity card, glossary). Hover itself
+  cannot be captured by the screenshot tool, so the hover cards were not seen; the glossary shows the same text.

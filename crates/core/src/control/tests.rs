@@ -71,7 +71,8 @@ fn conservation_refuses_unexpected_current_value() {
 fn permission_denied_maps_to_permission_error() {
     let e = map_io("/x", io::Error::from(io::ErrorKind::PermissionDenied));
     assert!(matches!(e, Error::Permission(_)));
-    assert!(e.to_string().contains("needs root"));
+    assert!(e.to_string().contains("ideapad-controld service"), "{e}");
+    assert!(!e.to_string().contains("Phase 3"), "no stale project-plan wording in a user-facing message");
 }
 
 // ----------------------------------------------------------- profile

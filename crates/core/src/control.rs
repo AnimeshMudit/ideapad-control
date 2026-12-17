@@ -33,7 +33,7 @@ impl fmt::Display for Error {
             Error::Invalid { control, got, allowed } => {
                 write!(f, "'{got}' is not valid for '{control}' (allowed: {})", allowed.join(", "))
             }
-            Error::Permission(p) => write!(f, "permission denied writing {p}; this needs root until the daemon exists (Phase 3)"),
+            Error::Permission(p) => write!(f, "permission denied writing {p}; changing it needs the ideapad-controld service (or root)"),
             Error::Io(m) => write!(f, "I/O error: {m}"),
             Error::Backend(m) => write!(f, "{m}"),
             Error::Verify { expected, actual, restored } => write!(

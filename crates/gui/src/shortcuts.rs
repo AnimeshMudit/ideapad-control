@@ -438,7 +438,7 @@ impl App {
                         self.kb.edit = None;
                         self.kb.recording = false;
                     }
-                    Err(e) => self.status = format!("Not saved: {e}"),
+                    Err(e) => self.status = format!("Not saved: {}", crate::feedback::friendly(&e)),
                 }
                 Self::kb_load()
             }

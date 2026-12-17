@@ -31,6 +31,8 @@ pub fn canonical(name: &str) -> Option<(&'static str, Option<&'static str>)> {
 pub struct Saved {
     pub page: Option<String>,
     pub view: Option<String>,
+    /// The first-run tips were dismissed.
+    pub tips_done: bool,
     /// `None`: nothing was ever saved, so the defaults apply. `Some(empty)`: you cleared them.
     pub pins: Option<Vec<String>>,
 }
@@ -59,6 +61,7 @@ pub fn parse(text: &str) -> Saved {
             }
             Some(("view", v)) if VIEW_NAMES.contains(&v) => s.view = Some(v.to_string()),
             Some(("pins", "saved")) => pins_saved = true,
+            Some(("tips", "done")) => s.tips_done = true,
             Some(("pin", v)) if !v.is_empty() && !v.chars().any(char::is_control) && v.chars().count() <= 120 && !pins.iter().any(|p| p == v) && pins.len() < 100 => pins.push(v.to_string()),
             _ => {}
         }
@@ -69,8 +72,11 @@ pub fn parse(text: &str) -> Saved {
     s
 }
 
-pub fn render(page: &str, view: &str, pins: &[String]) -> String {
+pub fn render(page: &str, view: &str, pins: &[String], tips_done: bool) -> String {
     let mut out = format!("page={page}\nview={view}\npins=saved\n");
+    if tips_done {
+        out.push_str("tips=done\n");
+    }
     for p in pins.iter().filter(|p| !p.chars().any(char::is_control)) {
         out.push_str(&format!("pin={p}\n"));
     }
@@ -81,12 +87,12 @@ pub fn load(path: &Path) -> Saved {
     std::fs::read_to_string(path).map(|t| parse(&t)).unwrap_or_default()
 }
 
-pub fn save(path: &Path, page: &str, view: &str, pins: &[String]) -> std::io::Result<()> {
+pub fn save(path: &Path, page: &str, view: &str, pins: &[String], tips_done: bool) -> std::io::Result<()> {
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir)?;
     }
     let tmp = path.with_extension("tmp");
-    std::fs::write(&tmp, render(page, view, pins))?;
+    std::fs::write(&tmp, render(page, view, pins, tips_done))?;
     std::fs::rename(&tmp, path)
 }
 
@@ -103,13 +109,14 @@ mod tests {
     #[test]
     fn what_is_saved_is_what_comes_back() {
         let pins = vec!["BAT0 charge".to_string(), "cpu0 frequency".to_string()];
-        let s = parse(&render("insights", "readings", &pins));
-        assert_eq!(s, Saved { page: Some("insights".into()), view: Some("readings".into()), pins: Some(pins) });
+        let s = parse(&render("insights", "readings", &pins, true));
+        assert_eq!(s, Saved { page: Some("insights".into()), view: Some("readings".into()), tips_done: true, pins: Some(pins) });
+        assert!(!parse(&render("controls", "charts", &[], false)).tips_done, "tips stay on until dismissed");
     }
 
     #[test]
     fn clearing_every_pin_is_remembered_and_is_not_the_same_as_never_saving() {
-        assert_eq!(parse(&render("controls", "charts", &[])).pins, Some(vec![]));
+        assert_eq!(parse(&render("controls", "charts", &[], false)).pins, Some(vec![]));
         assert_eq!(parse("page=controls\n").pins, None, "nothing about pins saved: use the defaults");
         assert_eq!(parse("").page, None);
     }
@@ -141,9 +148,9 @@ mod tests {
     fn saving_creates_the_folder_and_replaces_atomically() {
         let d = scratch("save");
         let p = path(&d);
-        save(&p, "controls", "charts", &["a".to_string()]).unwrap();
-        save(&p, "insights", "readings", &[]).unwrap();
-        assert_eq!(load(&p), Saved { page: Some("insights".into()), view: Some("readings".into()), pins: Some(vec![]) });
+        save(&p, "controls", "charts", &["a".to_string()], false).unwrap();
+        save(&p, "insights", "readings", &[], true).unwrap();
+        assert_eq!(load(&p), Saved { page: Some("insights".into()), view: Some("readings".into()), tips_done: true, pins: Some(vec![]) });
         assert!(!p.with_extension("tmp").exists());
         let _ = std::fs::remove_dir_all(&d);
     }

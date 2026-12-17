@@ -40,7 +40,7 @@ impl App {
         } else {
             column![self.settings_checks(lay), self.settings_about(), self.settings_keys(), self.settings_state()].spacing(16).into()
         };
-        column![title, top, self.laptop_section(lay)].spacing(18).into()
+        column![title, top, self.glossary(), self.laptop_section(lay)].spacing(18).into()
     }
 
     fn settings_checks(&self, lay: Layout) -> Element<'_, Message> {
@@ -78,13 +78,26 @@ impl App {
         panel(c)
     }
 
+    /// Every term the window uses, explained: the same text as the hover "?", for anyone who cannot hover.
+    fn glossary(&self) -> Element<'_, Message> {
+        let mut c = column![
+            text("What the words mean").size(theme::ty::HEADING),
+            text("The same explanations as the \"?\" next to each setting.").size(theme::ty::SMALL).color(MUTED),
+        ]
+        .spacing(10);
+        for t in crate::help::TERMS {
+            c = c.push(column![text(t.name).size(theme::ty::SMALL).color(TEXT), text(t.plain).size(theme::ty::SMALL).color(MUTED)].spacing(2));
+        }
+        panel(c)
+    }
+
     fn settings_state(&self) -> Element<'_, Message> {
         let forget = button(text("Forget").size(theme::ty::SMALL)).padding([7, 14]).style(theme::ghost).on_press(Message::ForgetState);
         panel(
             row![
                 column![
                     text("Remembered").size(theme::ty::HEADING),
-                    text("The window reopens on the page you were on, with the readings you pinned. Forgetting puts the pins back to the defaults.").size(theme::ty::SMALL).color(MUTED),
+                    text("The window reopens on the page you were on, with the readings you pinned, and does not repeat the first-run tips. Forgetting resets all three.").size(theme::ty::SMALL).color(MUTED),
                 ]
                 .spacing(4)
                 .width(Length::Fill),
@@ -115,7 +128,7 @@ impl App {
         ]
         .spacing(12);
         if self.controls.is_empty() {
-            controls = controls.push(text("Start the daemon to see this list.").size(theme::ty::SMALL).color(FAINT));
+            controls = controls.push(text("Start the background service to see this list.").size(theme::ty::SMALL).color(FAINT));
         }
         for c in &self.controls {
             let (word, color) = if c.4 { ("available", GREEN) } else { ("not exposed", FAINT) };

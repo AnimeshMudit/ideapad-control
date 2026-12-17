@@ -34,6 +34,14 @@ pub struct Facts {
     pub conservation_on: Option<bool>,
 }
 
+/// The first-run tips, one line each.
+pub const TIPS: [&str; 4] = [
+    "Change how the laptop behaves right here, or on the Controls page. Hover a ? anywhere for a plain explanation; Settings has the full list.",
+    "The power profile is the quickest lever: Power saver lasts longest, Performance is fastest.",
+    "Ctrl + 1 to 5 switch pages. On Shortcuts you can put any of this on a key and see what every shortcut does.",
+    "Changes that need permission ask for your approval once. The notice that appears afterwards has an Undo.",
+];
+
 pub const LOW_BATTERY: f64 = 15.0;
 pub const HOT_CPU: f64 = 90.0;
 pub const WORN_BATTERY: f64 = 80.0;
@@ -98,7 +106,11 @@ impl App {
         let subtitle = if profile.is_empty() { format!("{product} · {source}") } else { format!("{product} · {} profile · {source}", profile_name(&profile).to_lowercase()) };
         let title = column![text("Overview").size(theme::ty::TITLE), text(subtitle).size(theme::ty::SMALL).color(MUTED)].spacing(4);
 
-        let mut main = column![self.overview_now(lay)].spacing(16);
+        let mut main = column![].spacing(16);
+        if !self.tips_done {
+            main = main.push(self.overview_tips());
+        }
+        main = main.push(self.overview_now(lay));
         if let Some(notes) = self.overview_attention() {
             main = main.push(notes);
         }
@@ -110,6 +122,25 @@ impl App {
             column![main, side].spacing(16).into()
         };
         column![title, body].spacing(18).into()
+    }
+
+    /// A few lines for someone seeing the window for the first time. Dismissed once, remembered.
+    fn overview_tips(&self) -> Element<'_, Message> {
+        let tip = |what: &'static str| -> Element<'_, Message> {
+            row![text("•").size(theme::ty::SMALL).color(AMBER).width(Length::Fixed(12.0)), text(what).size(theme::ty::SMALL).color(TEXT).width(Length::Fill)].spacing(6).into()
+        };
+        let got_it = button(text("Got it").size(theme::ty::SMALL)).padding([6, 14]).style(theme::chip_button(true)).on_press(Message::DismissTips);
+        panel(
+            column![
+                text("A few things worth knowing").size(theme::ty::HEADING),
+                tip(TIPS[0]),
+                tip(TIPS[1]),
+                tip(TIPS[2]),
+                tip(TIPS[3]),
+                row![space::horizontal(), got_it],
+            ]
+            .spacing(8),
+        )
     }
 
     /// Battery and temperatures: the "how is it doing right now" card.
@@ -142,7 +173,7 @@ impl App {
     fn overview_profile(&self, lay: Layout, profile: &str) -> Element<'_, Message> {
         let blurb = profile_blurb(profile);
         let hint = if blurb.is_empty() { "Choose how hard the laptop works." } else { blurb };
-        panel(lay.head("Power profile", hint, self.segmented("profile", &[("Power saver", "power-saver"), ("Balanced", "balanced"), ("Performance", "performance")])))
+        panel(lay.head_help("Power profile", "profile", hint, self.segmented("profile", &[("Power saver", "power-saver"), ("Balanced", "balanced"), ("Performance", "performance")])))
     }
 
     fn overview_attention(&self) -> Option<Element<'_, Message>> {
@@ -163,8 +194,12 @@ impl App {
 
     /// Whether auto power mode and the battery saver are on, with a way to the page where they change.
     fn overview_automation(&self) -> Element<'_, Message> {
-        let line = |name: &'static str, state: String, on: bool| -> Element<'_, Message> {
-            row![text(name).size(theme::ty::SMALL).color(MUTED).width(Length::Fill), text(state).size(theme::ty::SMALL).color(if on { GREEN } else { FAINT })].into()
+        let line = |name: &'static str, topic: &'static str, state: String, on: bool| -> Element<'_, Message> {
+            let mut label = row![text(name).size(theme::ty::SMALL).color(MUTED)].spacing(6).align_y(Alignment::Center);
+            if let Some(i) = crate::help::icon(topic) {
+                label = label.push(i);
+            }
+            row![label.width(Length::Fill), text(state).size(theme::ty::SMALL).color(if on { GREEN } else { FAINT })].align_y(Alignment::Center).into()
         };
         let auto = match self.auto {
             Some((true, plugged, active)) => (if active { "on, maximum applied".to_string() } else if plugged { "on".to_string() } else { "on, waiting for the charger".to_string() }, true),
@@ -181,8 +216,8 @@ impl App {
             column![
                 text("Automatic modes").size(theme::ty::HEADING),
                 text("Maximum performance while plugged in, and a gentler profile when the battery runs low.").size(theme::ty::SMALL).color(MUTED),
-                line("Auto power mode", auto.0, auto.1),
-                line("Battery saver", saver.0, saver.1),
+                line("Auto power mode", "auto-power", auto.0, auto.1),
+                line("Battery saver", "battery-saver", saver.0, saver.1),
                 container(change).padding([4, 0]),
             ]
             .spacing(10),
@@ -196,6 +231,15 @@ mod tests {
 
     fn facts() -> Facts {
         Facts { battery_pct: Some(60.0), discharging: true, cpu_c: Some(55.0), health_pct: Some(95.0), conservation_on: Some(false) }
+    }
+
+    #[test]
+    fn the_tips_are_short_and_say_where_to_look() {
+        assert_eq!(TIPS.len(), 4);
+        for t in TIPS {
+            assert!(t.len() <= 170 && t.ends_with('.'), "{t}");
+        }
+        assert!(TIPS[0].contains('?') && TIPS[2].contains("Ctrl"));
     }
 
     #[test]
