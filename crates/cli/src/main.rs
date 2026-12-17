@@ -34,7 +34,12 @@ USAGE:
     ideapad-control doctor [--bus system|session]
     ideapad-control toggle <control>          flip an on/off control (also: auto)
     ideapad-control cycle <control>           next value of a control (profile, kbd-backlight, ...)
-    ideapad-control keybinds [list|all [text]|actions|set <action> <keys> [--force]|remove <action>|apply|setup]
+    ideapad-control keybinds [list|all [text]|actions|setup|apply|reload]
+    ideapad-control keybinds set <action> <keys> [--force]      bind one of this app's actions
+    ideapad-control keybinds add <keys> <command> [--name <name>]   run any command on a free key
+    ideapad-control keybinds change <keys> <command> [--name <name>]  take over a key Hyprland already uses
+    ideapad-control keybinds disable <keys>                     switch off whatever is on that key
+    ideapad-control keybinds remove <action or keys>
     ideapad-control controls [--direct] [--bus session] [--root <dir>]
     ideapad-control set <control> <value> [--dry-run] [--direct] [--bus session] [--root <dir>]
     ideapad-control auto [on|off|status] [--bus session]
@@ -64,10 +69,13 @@ answers, power-profiles-daemon is there, and that the service's sandbox lets it 
 this laptop's controls use. It changes nothing, needs no root, and exits 1 if something must be
 fixed.
 
-`keybinds` manages Hyprland keyboard shortcuts for this app's actions. Your own Hyprland config is
-never edited: the shortcuts are kept in ~/.config/ideapad-control and loaded by one line you add
-yourself (`keybinds setup` shows it). `keybinds all` lists every bind Hyprland has, and `set` refuses
-a combination something else already uses unless you pass --force. Keys look like SUPER + F5.
+`keybinds` manages Hyprland keyboard shortcuts. Your own Hyprland config is never edited: the
+shortcuts are kept in ~/.config/ideapad-control and loaded by one line you add yourself (`keybinds
+setup` shows it), after your own binds, so they can also take over or switch off a key you already
+use (`change`, `disable`; `remove` hands it back at the next Hyprland reload). `keybinds all` lists
+every bind Hyprland has and says in words what each does. `set` and `add` refuse a combination
+something else already uses (--force takes it over). Keys look like SUPER + F5; pass a command with
+flags as one quoted argument.
 
 `preset` works with bundles of settings (needs the daemon). `preset list` shows the built-in ones
 and yours; `preset apply Name` applies one with a single authorization, skipping anything this
@@ -110,6 +118,7 @@ fn main() -> ExitCode {
 
     let (mut json, mut dry_run, mut direct, mut root) = (false, false, false, None);
     let (mut csv, mut window, mut force) = (false, 3600u64, false);
+    let mut name: Option<String> = None;
     let mut bus = Bus::System;
     let mut positional: Vec<String> = Vec::new();
     while let Some(a) = args.next() {
@@ -125,6 +134,13 @@ fn main() -> ExitCode {
             },
             "--dry-run" => dry_run = true,
             "--force" => force = true,
+            "--name" => match args.next() {
+                Some(n) => name = Some(n),
+                None => {
+                    eprintln!("--name needs a name");
+                    return ExitCode::from(2);
+                }
+            },
             "--direct" => direct = true,
             "--bus" => match args.next().as_deref() {
                 Some("session") => bus = Bus::Session,
@@ -190,7 +206,7 @@ fn main() -> ExitCode {
         }
         "toggle" => keys::step(ideapad_control_core::keybinds::Step::Toggle, &fs, client.as_ref(), &positional, dry_run),
         "cycle" => keys::step(ideapad_control_core::keybinds::Step::Cycle, &fs, client.as_ref(), &positional, dry_run),
-        "keybinds" => keys::run(client.as_ref(), &positional, force),
+        "keybinds" => keys::run(client.as_ref(), &positional, force, name.as_deref()),
         "__complete" => keys::complete(client.as_ref(), positional.first().map(String::as_str)),
         "auto" => auto_power(client.as_ref(), &positional),
         "saver" => battery_saver(client.as_ref(), &positional),

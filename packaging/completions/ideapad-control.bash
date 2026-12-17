@@ -19,19 +19,19 @@ _ideapad_control_names() {
 _ideapad_control() {
     local cur=${COMP_WORDS[COMP_CWORD]} prev=${COMP_WORDS[COMP_CWORD-1]}
     local cmds="status report doctor controls set toggle cycle keybinds auto saver preset insights history"
-    local opts="--json --csv --window --dry-run --force --direct --bus --root --help"
+    local opts="--json --csv --window --dry-run --force --name --direct --bus --root --help"
     local controls="conservation profile charge-type cpu-boost kbd-backlight fn-lock usb-charging"
     local i cmd="" cmd_at=0
 
     case $prev in
         --bus) COMPREPLY=($(compgen -W "system session" -- "$cur")); return ;;
         --root) COMPREPLY=($(compgen -d -- "$cur")); return ;;
-        --window) return ;;
+        --window | --name) return ;;
     esac
 
     for ((i = 1; i < COMP_CWORD; i++)); do
         case ${COMP_WORDS[i]} in
-            --bus | --root | --window) ((i++)) ;;
+            --bus | --root | --window | --name) ((i++)) ;;
             -*) ;;
             *) cmd=${COMP_WORDS[i]}; cmd_at=$i; break ;;
         esac
@@ -51,7 +51,7 @@ _ideapad_control() {
     local args=() j
     for ((j = cmd_at + 1; j < COMP_CWORD; j++)); do
         case ${COMP_WORDS[j]} in
-            --bus | --root | --window) ((j++)) ;;
+            --bus | --root | --window | --name) ((j++)) ;;
             -*) ;;
             *) args+=("${COMP_WORDS[j]}") ;;
         esac
@@ -83,9 +83,9 @@ _ideapad_control() {
             fi ;;
         keybinds)
             if ((n == 0)); then
-                words="list all actions set remove apply setup"
+                words="list all actions set add change disable remove reload apply setup"
             elif ((n == 1)); then
-                case ${args[0]} in set | remove) _ideapad_control_names actions; return ;; esac
+                case ${args[0]} in set) _ideapad_control_names actions; return ;; remove) _ideapad_control_names actions; return ;; esac
             fi ;;
     esac
     COMPREPLY=($(compgen -W "$words" -- "$cur"))

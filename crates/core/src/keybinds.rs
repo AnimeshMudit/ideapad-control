@@ -242,6 +242,150 @@ pub fn without_bind(binds: &[Bind], action: &str) -> Vec<Bind> {
     binds.iter().filter(|b| b.action != action).cloned().collect()
 }
 
+// ------------------------------------------------- custom binds and overrides
+
+/// A bind that is not one of the catalogue actions: run any command on a key, or switch off
+/// whatever Hyprland has on that key (`command` empty). When the key already had a bind in your own
+/// Hyprland config, this takes it over from where this app's file loads (after yours); `replaces`
+/// remembers, in words, what it took over.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Custom {
+    pub keys: String,
+    pub label: String,
+    /// A shell command; empty means "just unbind this key".
+    pub command: String,
+    pub replaces: String,
+}
+
+impl Custom {
+    pub fn is_disable(&self) -> bool {
+        self.command.is_empty()
+    }
+
+    /// Check and tidy what was typed. `command` empty makes a "disable".
+    pub fn new(keys: &str, label: &str, command: &str, replaces: &str) -> Result<Custom, String> {
+        let keys = parse_keys(keys)?;
+        let (label, command, replaces) = (label.trim(), command.trim(), replaces.trim());
+        for (what, text, max) in [("name", label, 60), ("command", command, 500), ("note", replaces, 300)] {
+            if text.chars().any(char::is_control) {
+                return Err(format!("the {what} cannot contain line breaks or control characters"));
+            }
+            if text.chars().count() > max {
+                return Err(format!("the {what} is too long (at most {max} characters)"));
+            }
+        }
+        let label = if label.is_empty() { if command.is_empty() { format!("Disabled {keys}") } else { command.chars().take(40).collect() } } else { label.to_string() };
+        Ok(Custom { keys, label, command: command.to_string(), replaces: replaces.to_string() })
+    }
+}
+
+/// Everything the app manages: catalogue actions on keys, and custom binds or overrides.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct Config {
+    pub binds: Vec<Bind>,
+    pub customs: Vec<Custom>,
+}
+
+impl Config {
+    pub fn from_binds(binds: Vec<Bind>) -> Config {
+        Config { binds, customs: Vec::new() }
+    }
+
+    /// `action<TAB>keys`, `custom<TAB>keys<TAB>name<TAB>command<TAB>replaces` or
+    /// `disable<TAB>keys<TAB>name<TAB>replaces`. Anything malformed, any combination used twice and
+    /// any repeated action is dropped (the first wins), so a hand-edited file cannot do harm.
+    pub fn parse(text: &str) -> Config {
+        let mut c = Config::default();
+        for line in text.lines() {
+            let f: Vec<&str> = line.split('\t').collect();
+            let used = |c: &Config, keys: &str| c.all_keys().iter().any(|k| k.eq_ignore_ascii_case(keys));
+            match f.as_slice() {
+                ["custom", keys, label, command, replaces] if !command.trim().is_empty() => {
+                    if let Ok(x) = Custom::new(keys, label, command, replaces) {
+                        if !used(&c, &x.keys) {
+                            c.customs.push(x);
+                        }
+                    }
+                }
+                ["disable", keys, label, replaces] => {
+                    if let Ok(x) = Custom::new(keys, label, "", replaces) {
+                        if !used(&c, &x.keys) {
+                            c.customs.push(x);
+                        }
+                    }
+                }
+                [action, keys] if !matches!(*action, "custom" | "disable") => {
+                    let Ok(keys) = parse_keys(keys) else { continue };
+                    if action.is_empty() || action.chars().any(char::is_control) || c.binds.iter().any(|b| b.action == *action) || used(&c, &keys) {
+                        continue;
+                    }
+                    c.binds.push(Bind { action: action.to_string(), keys });
+                }
+                _ => {}
+            }
+        }
+        c
+    }
+
+    pub fn render(&self) -> String {
+        let mut s = render_store(&self.binds);
+        for x in &self.customs {
+            if x.is_disable() {
+                let _ = writeln!(s, "disable\t{}\t{}\t{}", x.keys, x.label, x.replaces);
+            } else {
+                let _ = writeln!(s, "custom\t{}\t{}\t{}\t{}", x.keys, x.label, x.command, x.replaces);
+            }
+        }
+        s
+    }
+
+    /// Every key combination this app has a say in.
+    pub fn all_keys(&self) -> Vec<&str> {
+        self.binds.iter().map(|b| b.keys.as_str()).chain(self.customs.iter().map(|c| c.keys.as_str())).collect()
+    }
+
+    fn taken_by(&self, keys: &str, except_action: Option<&str>, except_custom: Option<&str>) -> Option<String> {
+        if let Some(b) = self.binds.iter().find(|b| b.keys.eq_ignore_ascii_case(keys) && Some(b.action.as_str()) != except_action) {
+            return Some(format!("{keys} is already used for {}", b.action));
+        }
+        self.customs.iter().find(|c| c.keys.eq_ignore_ascii_case(keys) && Some(c.keys.as_str()) != except_custom).map(|c| format!("{keys} is already used for \"{}\"", c.label))
+    }
+
+    /// Bind a catalogue action; refuses a combination this app already uses for something else.
+    pub fn with_action(&self, action: &str, keys: &str) -> Result<Config, String> {
+        let keys = parse_keys(keys)?;
+        if let Some(e) = self.taken_by(&keys, Some(action), None) {
+            return Err(e);
+        }
+        let mut out = self.clone();
+        out.binds = with_bind(&self.binds, action, &keys)?;
+        Ok(out)
+    }
+
+    /// Add a custom bind or override, or change the one currently on `editing` keys.
+    pub fn with_custom(&self, c: Custom, editing: Option<&str>) -> Result<Config, String> {
+        if let Some(e) = self.taken_by(&c.keys, None, editing) {
+            return Err(e);
+        }
+        let mut out = self.clone();
+        out.customs.retain(|x| Some(x.keys.as_str()) != editing);
+        out.customs.push(c);
+        Ok(out)
+    }
+
+    pub fn without_action(&self, action: &str) -> Config {
+        Config { binds: without_bind(&self.binds, action), customs: self.customs.clone() }
+    }
+
+    pub fn without_custom(&self, keys: &str) -> Config {
+        Config { binds: self.binds.clone(), customs: self.customs.iter().filter(|c| !c.keys.eq_ignore_ascii_case(keys)).cloned().collect() }
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.binds.is_empty() && self.customs.is_empty()
+    }
+}
+
 // ---------------------------------------------------------------- rendering
 
 /// A string as a Lua double-quoted literal.
@@ -281,21 +425,28 @@ pub fn command_line(action: &Action, cli: &str, gui: &str) -> String {
 }
 
 /// The Lua file Hyprland loads. Binds whose action no longer exists are left out.
-pub fn render_lua(binds: &[Bind], all: &[Action], cli: &str, gui: &str) -> String {
+pub fn render_lua(config: &Config, all: &[Action], cli: &str, gui: &str) -> String {
     let mut out = String::new();
     out.push_str("-- Written by IdeaPad Control. Changes made here are overwritten; use the app or\n");
     out.push_str("-- `ideapad-control keybinds` instead. Load it from your Hyprland config with:\n");
     let _ = writeln!(out, "--   {SETUP_LINE}");
+    out.push_str("-- Each entry: key combination, command (false = only unbind the key), description.\n");
     out.push_str("local binds = {\n");
-    for b in binds {
+    for b in &config.binds {
         let Some(a) = all.iter().find(|a| a.id == b.action) else { continue };
         let _ = writeln!(out, "  {{ {}, {}, {} }},", lua_str(&b.keys), lua_str(&command_line(a, cli, gui)), lua_str(&format!("{DESCRIPTION_PREFIX}{}", a.label)));
+    }
+    for c in &config.customs {
+        let command = if c.is_disable() { "false".to_string() } else { lua_str(&c.command) };
+        let _ = writeln!(out, "  {{ {}, {}, {} }},", lua_str(&c.keys), command, lua_str(&format!("{DESCRIPTION_PREFIX}{}", c.label)));
     }
     out.push_str("}\n");
     out.push_str("for _, b in ipairs(binds) do\n");
     out.push_str("  pcall(hl.unbind, b[1])\n");
-    out.push_str("  if not pcall(hl.bind, b[1], hl.dsp.exec_cmd(b[2]), { description = b[3] }) then\n");
-    out.push_str("    pcall(hl.bind, b[1], hl.dsp.exec_cmd(b[2]))\n");
+    out.push_str("  if b[2] then\n");
+    out.push_str("    if not pcall(hl.bind, b[1], hl.dsp.exec_cmd(b[2]), { description = b[3] }) then\n");
+    out.push_str("      pcall(hl.bind, b[1], hl.dsp.exec_cmd(b[2]))\n");
+    out.push_str("    end\n");
     out.push_str("  end\n");
     out.push_str("end\n");
     out
@@ -475,6 +626,242 @@ fn flat_objects(json: &str) -> Vec<Vec<(String, String)>> {
     }
 }
 
+// ------------------------------------------------------------ explaining binds
+
+/// What Hyprland's Lua runtime knows about the function behind a bind.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RefInfo {
+    /// A built-in dispatcher closure and the arguments it was made with (a command, a name).
+    Builtin { args: Vec<String> },
+    /// A function from a config file: where it is, and its captured simple values (name, value).
+    Lua { src: String, first: u32, last: u32, ups: Vec<(String, String)> },
+}
+
+impl HyprBind {
+    /// The Lua registry number behind this bind's action, for binds made by a Lua config.
+    pub fn lua_ref(&self) -> Option<u32> {
+        let lua = self.dispatcher.starts_with("HL.Dispatcher(") || self.dispatcher.starts_with("function:");
+        if lua && !self.arg.is_empty() && self.arg.chars().all(|c| c.is_ascii_digit()) {
+            self.arg.parse().ok()
+        } else {
+            None
+        }
+    }
+
+    fn dispatcher_name(&self) -> &str {
+        self.dispatcher.strip_prefix("HL.Dispatcher(").and_then(|d| d.strip_suffix(')')).unwrap_or(&self.dispatcher)
+    }
+}
+
+/// A read-only Lua snippet (run with `hyprctl repl`) that reports, for each registry number, what
+/// kind of function it is, where it was defined, and its simple captured values. It only looks.
+pub fn introspection_script(refs: &[u32]) -> String {
+    let ids = refs.iter().map(u32::to_string).collect::<Vec<_>>().join(",");
+    format!(
+        r#"local ids = {{{ids}}}
+local r = debug.getregistry()
+local out = {{}}
+local function clean(s) return (tostring(s):gsub("%c", " ")) end
+for _, id in ipairs(ids) do
+  local f = r[id]
+  if type(f) == "function" then
+    local i = debug.getinfo(f, "Su")
+    out[#out + 1] = table.concat({{ "F", id, i.what, clean(i.short_src), i.linedefined, i.lastlinedefined }}, "\t")
+    for n = 1, i.nups do
+      local name, v = debug.getupvalue(f, n)
+      local t = type(v)
+      if t == "string" or t == "number" or t == "boolean" then
+        out[#out + 1] = table.concat({{ "U", id, clean(name or ""), clean(v) }}, "\t")
+      end
+    end
+  end
+end
+return table.concat(out, "\n")"#
+    )
+}
+
+pub fn parse_introspection(out: &str) -> std::collections::HashMap<u32, RefInfo> {
+    let mut map: std::collections::HashMap<u32, RefInfo> = std::collections::HashMap::new();
+    for line in out.lines() {
+        let f: Vec<&str> = line.split('\t').collect();
+        match f.as_slice() {
+            ["F", id, what, src, first, last] => {
+                let Ok(id) = id.parse::<u32>() else { continue };
+                let info = if *what == "Lua" {
+                    RefInfo::Lua { src: src.to_string(), first: first.parse().unwrap_or(0), last: last.parse().unwrap_or(0), ups: Vec::new() }
+                } else {
+                    RefInfo::Builtin { args: Vec::new() }
+                };
+                map.insert(id, info);
+            }
+            ["U", id, name, value] => {
+                let Ok(id) = id.parse::<u32>() else { continue };
+                match map.get_mut(&id) {
+                    Some(RefInfo::Builtin { args }) => args.push(value.to_string()),
+                    Some(RefInfo::Lua { ups, .. }) if !name.is_empty() && *name != "_ENV" && !value.trim().is_empty() => ups.push((name.to_string(), value.to_string())),
+                    _ => {}
+                }
+            }
+            _ => {}
+        }
+    }
+    map
+}
+
+/// `hl.dsp.NAME(ARGS)` calls in a piece of Lua source, in order.
+fn dsp_calls(body: &str) -> Vec<(String, String)> {
+    let b: Vec<char> = body.chars().collect();
+    let pat: Vec<char> = "hl.dsp.".chars().collect();
+    let (mut out, mut i) = (Vec::new(), 0);
+    while i + pat.len() <= b.len() {
+        if b[i..i + pat.len()] != pat[..] {
+            i += 1;
+            continue;
+        }
+        let start = i + pat.len();
+        let mut j = start;
+        while j < b.len() && (b[j].is_ascii_alphanumeric() || b[j] == '_' || b[j] == '.') {
+            j += 1;
+        }
+        let name: String = b[start..j].iter().collect();
+        if b.get(j) == Some(&'(') {
+            let (mut depth, mut k, mut quote, mut escaped) = (0i32, j, None::<char>, false);
+            while k < b.len() {
+                let c = b[k];
+                if let Some(q) = quote {
+                    if escaped {
+                        escaped = false;
+                    } else if c == '\\' {
+                        escaped = true;
+                    } else if c == q {
+                        quote = None;
+                    }
+                } else if c == '"' || c == '\'' {
+                    quote = Some(c);
+                } else if c == '(' {
+                    depth += 1;
+                } else if c == ')' {
+                    depth -= 1;
+                    if depth == 0 {
+                        break;
+                    }
+                }
+                k += 1;
+            }
+            if k < b.len() {
+                out.push((name, b[j + 1..k].iter().collect::<String>().trim().to_string()));
+                i = k;
+                continue;
+            }
+        }
+        i = j.max(i + 1);
+    }
+    out
+}
+
+fn unquote(s: &str) -> &str {
+    let s = s.trim();
+    for q in ['"', '\''] {
+        if s.len() >= 2 && s.starts_with(q) && s.ends_with(q) {
+            return &s[1..s.len() - 1];
+        }
+    }
+    s
+}
+
+fn squash(s: &str) -> String {
+    s.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+fn shorten(s: String, max: usize) -> String {
+    if s.chars().count() <= max {
+        s
+    } else {
+        format!("{}…", s.chars().take(max.saturating_sub(1)).collect::<String>())
+    }
+}
+
+fn call_text(name: &str, args: &str) -> String {
+    match name {
+        "exec_cmd" => format!("Run: {}", squash(unquote(args))),
+        "global" => format!("Global shortcut {}", squash(unquote(args))),
+        _ => format!("{name}({})", squash(args)),
+    }
+}
+
+fn builtin_text(name: &str, args: &[String]) -> String {
+    match (name, args.first()) {
+        ("exec_cmd", Some(cmd)) => format!("Run: {}", squash(cmd)),
+        ("global", Some(a)) => format!("Global shortcut {a}"),
+        (_, None) => name.to_string(),
+        (_, Some(_)) => format!("{name} {}", args.join(" ")),
+    }
+}
+
+fn lua_text(src: &str, first: u32, last: u32, ups: &[(String, String)], read: &dyn Fn(&str) -> Option<String>) -> String {
+    let body = (first > 0 && last >= first)
+        .then(|| read(src))
+        .flatten()
+        .map(|file| file.lines().skip(first as usize - 1).take((last - first + 1) as usize).collect::<Vec<_>>().join("\n"))
+        .unwrap_or_default();
+    let mut text = if body.is_empty() {
+        format!("Lua function ({}:{first})", src.rsplit('/').next().unwrap_or(src))
+    } else {
+        let calls = dsp_calls(&body);
+        if calls.is_empty() {
+            let code: Vec<&str> = body.lines().map(str::trim).filter(|l| !l.is_empty() && !l.starts_with("--")).collect();
+            let text = shorten(squash(&code.join(" ")), 110);
+            if text.is_empty() { format!("Lua function ({}:{first})", src.rsplit('/').next().unwrap_or(src)) } else { text }
+        } else {
+            let more = calls.len().saturating_sub(3);
+            let mut text = calls.iter().take(3).map(|(n, a)| call_text(n, a)).collect::<Vec<_>>().join("; ");
+            if more > 0 {
+                text.push_str(&format!("; and {more} more"));
+            }
+            shorten(text, 160)
+        }
+    };
+    if !ups.is_empty() {
+        let shown: Vec<String> = ups.iter().take(4).map(|(n, v)| format!("{n}={v}")).collect();
+        text.push_str(&format!(" ({})", shown.join(", ")));
+    }
+    text
+}
+
+/// What a bind does, in words: its description if it has one, else what its action is.
+pub fn explain(b: &HyprBind, info: Option<&RefInfo>, read: &dyn Fn(&str) -> Option<String>) -> String {
+    if !b.description.is_empty() {
+        return b.description.clone();
+    }
+    match info {
+        Some(RefInfo::Builtin { args }) => builtin_text(b.dispatcher_name(), args),
+        Some(RefInfo::Lua { src, first, last, ups }) => lua_text(src, *first, *last, ups, read),
+        None => b.summary(),
+    }
+}
+
+/// A Lua source file, if it is one: an absolute `.lua` path of reasonable size.
+pub fn read_lua_source(path: &str) -> Option<String> {
+    let p = Path::new(path);
+    if !p.is_absolute() || p.extension().and_then(|e| e.to_str()) != Some("lua") {
+        return None;
+    }
+    if std::fs::metadata(p).ok()?.len() > 1_000_000 {
+        return None;
+    }
+    std::fs::read_to_string(p).ok()
+}
+
+/// One explanation per bind, in the same order. A single read-only `hyprctl repl` call asks
+/// Hyprland about every Lua-made bind; if that fails the plain summaries are used.
+pub fn explain_all(runner: &dyn Runner, binds: &[HyprBind], read: &dyn Fn(&str) -> Option<String>) -> Vec<String> {
+    let mut refs: Vec<u32> = binds.iter().filter_map(HyprBind::lua_ref).collect();
+    refs.sort_unstable();
+    refs.dedup();
+    let info = if refs.is_empty() { Default::default() } else { runner.run("hyprctl", &["repl", &introspection_script(&refs)]).map(|o| parse_introspection(&o)).unwrap_or_default() };
+    binds.iter().map(|b| explain(b, b.lua_ref().and_then(|r| info.get(&r)), read)).collect()
+}
+
 // --------------------------------------------------------------------- files
 
 pub fn config_dir(home: &Path) -> PathBuf {
@@ -489,8 +876,8 @@ pub fn lua_path(home: &Path) -> PathBuf {
     config_dir(home).join("hyprland-binds.lua")
 }
 
-pub fn load(home: &Path) -> Vec<Bind> {
-    std::fs::read_to_string(store_path(home)).map(|t| parse_store(&t)).unwrap_or_default()
+pub fn load(home: &Path) -> Config {
+    std::fs::read_to_string(store_path(home)).map(|t| Config::parse(&t)).unwrap_or_default()
 }
 
 fn write_atomic(path: &Path, text: &str) -> std::io::Result<()> {
@@ -503,9 +890,9 @@ fn write_atomic(path: &Path, text: &str) -> std::io::Result<()> {
 }
 
 /// Save the list and regenerate the Lua file. Nothing outside `~/.config/ideapad-control` is touched.
-pub fn save(home: &Path, binds: &[Bind], all: &[Action], cli: &str, gui: &str) -> std::io::Result<()> {
-    write_atomic(&store_path(home), &render_store(binds))?;
-    write_atomic(&lua_path(home), &render_lua(binds, all, cli, gui))
+pub fn save(home: &Path, config: &Config, all: &[Action], cli: &str, gui: &str) -> std::io::Result<()> {
+    write_atomic(&store_path(home), &config.render())?;
+    write_atomic(&lua_path(home), &render_lua(config, all, cli, gui))
 }
 
 /// Config files in which the setup line may already be present, most likely first.
@@ -524,8 +911,9 @@ pub fn connected_in(home: &Path) -> Option<PathBuf> {
 /// are gone or changed, then load the file (which unbinds and rebinds each current one).
 /// An error carries `hyprctl`'s own message (for example when Hyprland is not running); the files
 /// are already saved by then, so the caller can report it as "saved, not applied yet".
-pub fn apply_live(runner: &dyn Runner, old: &[Bind], new: &[Bind], lua_file: &Path) -> Result<(), String> {
-    let stale: Vec<&str> = old.iter().filter(|o| !new.iter().any(|n| n.keys.eq_ignore_ascii_case(&o.keys))).map(|o| o.keys.as_str()).collect();
+pub fn apply_live(runner: &dyn Runner, old: &Config, new: &Config, lua_file: &Path) -> Result<(), String> {
+    let now = new.all_keys();
+    let stale: Vec<&str> = old.all_keys().into_iter().filter(|k| !now.iter().any(|n| n.eq_ignore_ascii_case(k))).collect();
     let mut code = String::new();
     for k in stale {
         let _ = write!(code, "pcall(hl.unbind, {}) ", lua_str(k));
@@ -577,7 +965,7 @@ mod tests {
         let binds = vec![Bind { action: "preset:Gaming".into(), keys: "SUPER + G".into() }];
         let a = all_actions(&[], &binds);
         assert!(a.iter().any(|a| a.id == "preset:Gaming"));
-        let lua = render_lua(&binds, &a, "/x/cli", "/x/gui");
+        let lua = render_lua(&Config::from_binds(binds.clone()), &a, "/x/cli", "/x/gui");
         assert!(lua.contains("/x/cli preset apply Gaming"), "{lua}");
         assert_eq!(all_actions(&["Gaming".into()], &binds).iter().filter(|a| a.id == "preset:Gaming").count(), 1, "no duplicate when the daemon does list it");
     }
@@ -676,7 +1064,7 @@ mod tests {
         let name = r#"x'; os.execute("boom"); --"#;
         let all = actions(&[name.to_string()]);
         let b = vec![Bind { action: format!("preset:{name}"), keys: "SUPER + K".into() }];
-        let lua = render_lua(&b, &all, "/usr/bin/ideapad-control", "/usr/bin/ideapad-control-gui");
+        let lua = render_lua(&Config::from_binds(b), &all, "/usr/bin/ideapad-control", "/usr/bin/ideapad-control-gui");
         // The name appears only inside one Lua string literal, escaped, and inside a shell-quoted word.
         let line = lua.lines().find(|l| l.starts_with("  { \"SUPER + K\"")).expect("bind line");
         assert!(line.contains(r#"\"boom\""#), "{line}");
@@ -693,7 +1081,7 @@ mod tests {
             Bind { action: "window-open".into(), keys: "SUPER + ALT + I".into() },
             Bind { action: "gone-action".into(), keys: "SUPER + F9".into() },
         ];
-        let lua = render_lua(&b, &all, "/usr/bin/ideapad-control", "/usr/bin/ideapad-control-gui");
+        let lua = render_lua(&Config::from_binds(b), &all, "/usr/bin/ideapad-control", "/usr/bin/ideapad-control-gui");
         assert!(lua.contains(SETUP_LINE));
         assert!(lua.contains(r#"{ "SUPER + F5", "/usr/bin/ideapad-control cycle profile", "IdeaPad Control: Next power profile" },"#), "{lua}");
         assert!(lua.contains(r#"{ "SUPER + ALT + I", "/usr/bin/ideapad-control-gui", "#));
@@ -765,7 +1153,7 @@ mod tests {
         let f = Fake { calls: RefCell::new(vec![]), reply: Ok("ok".into()) };
         let old = vec![Bind { action: "a".into(), keys: "SUPER + F5".into() }, Bind { action: "b".into(), keys: "SUPER + F6".into() }];
         let new = vec![Bind { action: "a".into(), keys: "SUPER + F7".into() }, Bind { action: "b".into(), keys: "SUPER + F6".into() }];
-        apply_live(&f, &old, &new, Path::new("/home/u/.config/ideapad-control/hyprland-binds.lua")).unwrap();
+        apply_live(&f, &Config::from_binds(old), &Config::from_binds(new), Path::new("/home/u/.config/ideapad-control/hyprland-binds.lua")).unwrap();
         let calls = f.calls.borrow();
         assert_eq!(calls.len(), 1);
         assert_eq!(calls[0][..2], ["hyprctl".to_string(), "eval".to_string()]);
@@ -775,7 +1163,7 @@ mod tests {
     #[test]
     fn applying_live_reports_a_refusal() {
         let f = Fake { calls: RefCell::new(vec![]), reply: Err("hyprctl eval: not running".into()) };
-        assert!(apply_live(&f, &[], &[], Path::new("/x")).unwrap_err().contains("not running"));
+        assert!(apply_live(&f, &Config::default(), &Config::default(), Path::new("/x")).unwrap_err().contains("not running"));
     }
 
     #[test]
@@ -784,6 +1172,7 @@ mod tests {
         let home = d.path();
         let all = actions(&[]);
         let b = with_bind(&[], "profile-cycle", "super+f5").unwrap();
+        let b = Config::from_binds(b);
         save(home, &b, &all, "/usr/bin/ideapad-control", "/usr/bin/ideapad-control-gui").unwrap();
         assert_eq!(load(home), b);
         let lua = std::fs::read_to_string(lua_path(home)).unwrap();
@@ -806,5 +1195,231 @@ mod tests {
         assert!(connected_in(home).is_none(), "a commented-out line does not count");
         std::fs::write(&f, format!("hl.bind(\"X\")\n{SETUP_LINE}\n")).unwrap();
         assert_eq!(connected_in(home).as_deref(), Some(f.as_path()));
+    }
+
+    // ------------------------------------------------- custom binds and overrides
+
+    fn custom(keys: &str, label: &str, command: &str) -> Custom {
+        Custom::new(keys, label, command, "").unwrap()
+    }
+
+    #[test]
+    fn a_custom_bind_is_checked_and_tidied() {
+        let c = Custom::new(" super+k ", "  WhatRust ", "  whatrust  ", "Run: old").unwrap();
+        assert_eq!((c.keys.as_str(), c.label.as_str(), c.command.as_str(), c.replaces.as_str()), ("SUPER + K", "WhatRust", "whatrust", "Run: old"));
+        assert!(!c.is_disable());
+        let d = Custom::new("SUPER + W", "", "", "Run: brave").unwrap();
+        assert!(d.is_disable() && d.label == "Disabled SUPER + W");
+        assert_eq!(Custom::new("SUPER + K", "", "app2unit -- firefox --new-window", "").unwrap().label, "app2unit -- firefox --new-window");
+        for (keys, label, command, why) in [
+            ("K", "x", "y", "needs a modifier"),
+            ("SUPER + K", "x", "a\nb", "line breaks"),
+            ("SUPER + K", "a\tb", "y", "control characters"),
+            ("SUPER + K", &"n".repeat(61), "y", "too long"),
+            ("SUPER + K", "x", &"c".repeat(501), "too long"),
+        ] {
+            let e = Custom::new(keys, label, command, "").unwrap_err();
+            assert!(e.contains(why), "{keys:?} {label:?}: {e}");
+        }
+    }
+
+    #[test]
+    fn the_config_round_trips_and_a_hand_edited_file_cannot_do_harm() {
+        let cfg = Config {
+            binds: vec![Bind { action: "profile-cycle".into(), keys: "SUPER + F5".into() }],
+            customs: vec![Custom::new("SUPER + K", "WhatRust", "whatrust --minimized", "").unwrap(), Custom::new("SUPER + W", "", "", "Run: brave").unwrap()],
+        };
+        assert_eq!(Config::parse(&cfg.render()), cfg);
+        let messy = "custom\tSUPER + K\tA\tcmd\t\n\
+                     custom\tsuper+k\tB\tother\t\n\
+                     custom\tnokey\tC\tcmd\t\n\
+                     custom\tSUPER + L\tD\t\t\n\
+                     custom\tSUPER + M\tE\n\
+                     disable\tSUPER + N\tF\tnote\n\
+                     disable\tSUPER + K\tG\t\n\
+                     profile-cycle\tSUPER + N\n\
+                     custom\tSUPER + O\tH\tx\u{7}y\t\n\
+                     junk\n";
+        let c = Config::parse(messy);
+        let keys: Vec<&str> = c.all_keys();
+        assert_eq!(keys, vec!["SUPER + K", "SUPER + N"], "duplicates, bad keys, empty commands and control characters are dropped: {c:?}");
+        assert!(c.customs[1].is_disable());
+        assert!(c.binds.is_empty(), "profile-cycle on an already used combination is dropped too");
+    }
+
+    #[test]
+    fn combinations_cannot_be_claimed_twice_but_a_custom_bind_can_be_edited() {
+        let cfg = Config::default().with_action("profile-cycle", "SUPER + F5").unwrap().with_custom(custom("SUPER + K", "WhatRust", "whatrust"), None).unwrap();
+        assert!(cfg.with_custom(custom("SUPER + F5", "x", "y"), None).unwrap_err().contains("already used for profile-cycle"));
+        assert!(cfg.with_custom(custom("super+k", "x", "y"), None).unwrap_err().contains("already used for \"WhatRust\""));
+        assert!(cfg.with_action("cpu-boost-toggle", "SUPER + K").unwrap_err().contains("WhatRust"));
+        let moved = cfg.with_custom(custom("SUPER + J", "WhatRust", "whatrust"), Some("SUPER + K")).unwrap();
+        assert_eq!(moved.customs.len(), 1);
+        assert_eq!(moved.customs[0].keys, "SUPER + J", "editing replaces the old entry");
+        let same = cfg.with_custom(custom("SUPER + K", "WhatRust 2", "whatrust2"), Some("SUPER + K")).unwrap();
+        assert_eq!(same.customs[0].label, "WhatRust 2", "editing in place keeps its own keys");
+        assert_eq!(cfg.without_custom("super + k").customs.len(), 0);
+        assert_eq!(cfg.without_action("profile-cycle").binds.len(), 0);
+        assert!(Config::default().is_empty() && !cfg.is_empty());
+    }
+
+    #[test]
+    fn the_lua_file_binds_customs_and_only_unbinds_a_disabled_key() {
+        let all = actions(&[]);
+        let cfg = Config {
+            binds: vec![Bind { action: "profile-cycle".into(), keys: "SUPER + F5".into() }],
+            customs: vec![custom("SUPER + K", "WhatRust", "whatrust --x 'a b'"), Custom::new("SUPER + W", "", "", "").unwrap()],
+        };
+        let lua = render_lua(&cfg, &all, "/usr/bin/ideapad-control", "/usr/bin/ideapad-control-gui");
+        assert!(lua.contains(r#"{ "SUPER + K", "whatrust --x 'a b'", "IdeaPad Control: WhatRust" },"#), "{lua}");
+        assert!(lua.contains(r#"{ "SUPER + W", false, "IdeaPad Control: Disabled SUPER + W" },"#), "{lua}");
+        assert!(lua.contains("if b[2] then"), "a false command is never bound");
+        // Our own marker is on every entry, so the list shows them as managed by this app.
+        assert_eq!(lua.matches("IdeaPad Control: ").count(), 3);
+    }
+
+    #[test]
+    fn a_hostile_command_stays_inside_its_lua_string() {
+        let all = actions(&[]);
+        let evil = r#"x"); os.execute("boom"); ("#;
+        let cfg = Config { binds: vec![], customs: vec![custom("SUPER + K", "n", evil)] };
+        let lua = render_lua(&cfg, &all, "/c", "/g");
+        let line = lua.lines().find(|l| l.starts_with("  { \"SUPER + K\"")).unwrap();
+        assert!(line.contains(r#"x\"); os.execute(\"boom\"); ("#), "{line}");
+        assert!(!lua.lines().any(|l| l.trim_start().starts_with("os.execute")));
+    }
+
+    #[test]
+    fn going_live_unbinds_every_combination_that_left_the_config() {
+        let f = Fake { calls: RefCell::new(vec![]), reply: Ok("ok".into()) };
+        let old = Config { binds: vec![], customs: vec![custom("SUPER + K", "a", "x"), Custom::new("SUPER + W", "", "", "").unwrap()] };
+        let new = Config { binds: vec![], customs: vec![custom("SUPER + K", "a", "y")] };
+        apply_live(&f, &old, &new, Path::new("/h/l.lua")).unwrap();
+        assert_eq!(f.calls.borrow()[0][2], r#"pcall(hl.unbind, "SUPER + W") dofile("/h/l.lua")"#, "only the dropped override is unbound");
+    }
+
+    // ------------------------------------------------------- explaining binds
+
+    #[test]
+    fn registry_numbers_are_only_taken_from_lua_binds() {
+        assert_eq!(hb("", "HL.Dispatcher(global)", "14").lua_ref(), Some(14));
+        assert_eq!(hb("", "function: 0x55cf806ddfa0", "30").lua_ref(), Some(30));
+        assert_eq!(hb("", "workspace", "3").lua_ref(), None, "a classic dispatcher's number is a real argument");
+        assert_eq!(hb("", "HL.Dispatcher(exec_cmd)", "").lua_ref(), None);
+        assert_eq!(hb("", "HL.Dispatcher(exec_cmd)", "12; boom").lua_ref(), None);
+    }
+
+    #[test]
+    fn the_introspection_script_only_ever_contains_numbers_from_us() {
+        let s = introspection_script(&[14, 30, 33]);
+        assert!(s.starts_with("local ids = {14,30,33}\n"));
+        assert!(s.contains("debug.getregistry()") && !s.contains("hl.bind") && !s.contains("os.") && !s.contains("io."), "read-only: {s}");
+    }
+
+    /// Captured from a real Hyprland 0.57.2 running a Caelestia Lua config.
+    const REAL: &str = "F\t14\tC\t[C]\t-1\t-1\nU\t14\t\tcaelestia:launcher\nF\t30\tLua\t/home/u/.config/hypr/hyprland/keybinds.lua\t70\t73\nF\t33\tC\t[C]\t-1\t-1\nU\t33\t\tcaelestia shell -k\n";
+
+    fn source() -> String {
+        let mut s = "-- filler\n".repeat(69);
+        s.push_str("create_bind(vars.kbRestoreLock, function()\n    hl.dispatch(hl.dsp.exec_cmd(\"caelestia shell -d\"))\n    hl.dispatch(hl.dsp.global(\"caelestia:lock\"))\nend, locked)\n");
+        s
+    }
+
+    #[test]
+    fn real_introspection_output_is_parsed() {
+        let m = parse_introspection(REAL);
+        assert_eq!(m[&14], RefInfo::Builtin { args: vec!["caelestia:launcher".into()] });
+        assert_eq!(m[&33], RefInfo::Builtin { args: vec!["caelestia shell -k".into()] });
+        assert_eq!(m[&30], RefInfo::Lua { src: "/home/u/.config/hypr/hyprland/keybinds.lua".into(), first: 70, last: 73, ups: vec![] });
+        assert!(parse_introspection("garbage\nF\tx\n").is_empty());
+    }
+
+    #[test]
+    fn binds_are_explained_in_words() {
+        let m = parse_introspection(REAL);
+        let src = source();
+        let read = |p: &str| (p.ends_with("keybinds.lua")).then(|| src.clone());
+        assert_eq!(explain(&hb("", "HL.Dispatcher(global)", "14"), m.get(&14), &read), "Global shortcut caelestia:launcher");
+        assert_eq!(explain(&hb("", "HL.Dispatcher(exec_cmd)", "33"), m.get(&33), &read), "Run: caelestia shell -k");
+        assert_eq!(explain(&hb("", "function: 0x1", "30"), m.get(&30), &read), "Run: caelestia shell -d; Global shortcut caelestia:lock");
+        assert_eq!(explain(&hb("My own bind", "HL.Dispatcher(exec_cmd)", "33"), m.get(&33), &read), "My own bind", "a description always wins");
+        assert_eq!(explain(&hb("", "exec", "kitty"), None, &read), "exec kitty", "classic binds need no introspection");
+        assert_eq!(explain(&hb("", "function: 0x1", "99"), None, &read), "Lua function", "nothing known: say so plainly");
+        // The source cannot be read: still say where it is.
+        assert_eq!(explain(&hb("", "function: 0x1", "30"), m.get(&30), &|_| None), "Lua function (keybinds.lua:70)");
+    }
+
+    #[test]
+    fn a_function_that_captured_values_shows_them() {
+        let info = RefInfo::Lua { src: "/c/k.lua".into(), first: 2, last: 4, ups: vec![("i".into(), "3".into()), ("key".into(), "3".into())] };
+        let src = "x\nfunction()\n  hl.dispatch(hl.dsp.focus({ workspace = i }))\nend\n".to_string();
+        let got = explain(&hb("", "function: 0x1", "5"), Some(&info), &|_| Some(src.clone()));
+        assert_eq!(got, "focus({ workspace = i }) (i=3, key=3)");
+    }
+
+    #[test]
+    fn dispatcher_calls_are_found_even_with_parentheses_and_quotes_inside() {
+        let calls = dsp_calls(r#"hl.dispatch(hl.dsp.exec_cmd("sh -c 'echo (hi) \"x\"'")) hl.dsp.window.close() hl.dsp.broken("#);
+        assert_eq!(calls.len(), 2, "{calls:?}");
+        assert_eq!(calls[0], ("exec_cmd".to_string(), r#""sh -c 'echo (hi) \"x\"'""#.to_string()));
+        assert_eq!(calls[1], ("window.close".to_string(), String::new()));
+        assert_eq!(call_text("window.close", ""), "window.close()");
+    }
+
+    #[test]
+    fn a_long_function_shows_its_first_calls_and_empty_captures_are_ignored() {
+        let m = parse_introspection("F\t5\tLua\t/c/k.lua\t1\t5\nU\t5\trange\t\nU\t5\ti\t1\n");
+        assert_eq!(m[&5], RefInfo::Lua { src: "/c/k.lua".into(), first: 1, last: 5, ups: vec![("i".into(), "1".into())] }, "the empty `range` is dropped");
+        let src = "function()\n hl.dsp.focus({workspace=1})\n hl.dsp.window.move({workspace=1})\n hl.dsp.layout('a')\n hl.dsp.layout('b')\nend\n".to_string();
+        let got = explain(&hb("", "function: 0x1", "5"), m.get(&5), &|_| Some(src.clone()));
+        assert_eq!(got, "focus({workspace=1}); window.move({workspace=1}); layout('a'); and 1 more (i=1)");
+    }
+
+    #[test]
+    fn a_function_whose_lines_are_only_comments_is_still_labelled() {
+        let info = RefInfo::Lua { src: "/c/keybinds.lua".into(), first: 1, last: 2, ups: vec![("i".into(), "1".into())] };
+        let got = explain(&hb("", "function: 0x1", "5"), Some(&info), &|_| Some("-- nothing\n\n".to_string()));
+        assert_eq!(got, "Lua function (keybinds.lua:1) (i=1)");
+    }
+
+    #[test]
+    fn code_without_dispatcher_calls_is_shown_compactly_and_long_text_is_cut() {
+        let info = RefInfo::Lua { src: "/c/k.lua".into(), first: 1, last: 4, ups: vec![] };
+        let src = "function()\n  -- a comment\n  local x = compute()   \nend".to_string();
+        let got = explain(&hb("", "function: 0x1", "5"), Some(&info), &|_| Some(src.clone()));
+        assert_eq!(got, "function() local x = compute() end");
+        let long = format!("function()\n{}\nend", "do_something_long() ".repeat(20));
+        let info = RefInfo::Lua { src: "/c/k.lua".into(), first: 1, last: 3, ups: vec![] };
+        let got = explain(&hb("", "function: 0x1", "5"), Some(&info), &|_| Some(long.clone()));
+        assert!(got.chars().count() <= 110 && got.ends_with('…'), "{got}");
+    }
+
+    #[test]
+    fn explain_all_asks_hyprland_once_for_all_the_lua_binds_and_survives_failure() {
+        let binds = vec![hb("", "HL.Dispatcher(global)", "14"), hb("", "exec", "kitty"), hb("", "function: 0x1", "30"), hb("", "HL.Dispatcher(global)", "14")];
+        let f = Fake { calls: RefCell::new(vec![]), reply: Ok(REAL.into()) };
+        let src = source();
+        let out = explain_all(&f, &binds, &|_| Some(src.clone()));
+        assert_eq!(out, vec!["Global shortcut caelestia:launcher", "exec kitty", "Run: caelestia shell -d; Global shortcut caelestia:lock", "Global shortcut caelestia:launcher"]);
+        let calls = f.calls.borrow();
+        assert_eq!(calls.len(), 1, "one call for everything");
+        assert_eq!(calls[0][..2], ["hyprctl".to_string(), "repl".to_string()]);
+        assert!(calls[0][2].starts_with("local ids = {14,30}\n"), "numbers once each, sorted");
+        let down = Fake { calls: RefCell::new(vec![]), reply: Err("no hyprctl".into()) };
+        assert_eq!(explain_all(&down, &binds, &|_| None)[0], "global", "falls back to the plain summary");
+        assert!(explain_all(&down, &[hb("", "exec", "x")], &|_| None).len() == 1);
+        assert_eq!(down.calls.borrow().len(), 1, "no call at all when there is nothing Lua-made to ask about");
+    }
+
+    #[test]
+    fn only_real_lua_files_are_read() {
+        let d = crate::testutil::Dir::new();
+        let ok = d.path().join("k.lua");
+        std::fs::write(&ok, "x").unwrap();
+        std::fs::write(d.path().join("k.txt"), "x").unwrap();
+        assert_eq!(read_lua_source(ok.to_str().unwrap()).as_deref(), Some("x"));
+        assert_eq!(read_lua_source(d.path().join("k.txt").to_str().unwrap()), None);
+        assert_eq!(read_lua_source("relative/k.lua"), None);
+        assert_eq!(read_lua_source("/definitely/missing.lua"), None);
     }
 }

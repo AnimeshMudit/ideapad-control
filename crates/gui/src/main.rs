@@ -126,6 +126,18 @@ enum Message {
     KbLoaded(Box<shortcuts::Loaded>),
     KbRefresh,
     KbEdit(String),
+    /// Start a new custom shortcut.
+    KbAdd,
+    /// Edit the custom shortcut on these keys.
+    KbEditCustom(String),
+    /// Take over the Hyprland bind at this position of the list.
+    KbChange(usize),
+    /// Switch off the Hyprland bind at this position of the list.
+    KbDisable(usize),
+    KbRemoveCustom(String),
+    KbReload,
+    KbLabel(String),
+    KbCommand(String),
     KbCancel,
     KbInput(String),
     KbRecord,
@@ -427,7 +439,7 @@ impl App {
                 self.now = at;
                 if p == Page::Shortcuts { Self::kb_load() } else { Task::none() }
             }
-            Message::KbLoaded(_) | Message::KbRefresh | Message::KbEdit(_) | Message::KbCancel | Message::KbInput(_) | Message::KbRecord | Message::KbKey(..) | Message::KbFilter(_) | Message::KbSave | Message::KbClear(_) | Message::KbSaved(_) | Message::KbCopyLine => self.kb_update(message),
+            Message::KbLoaded(_) | Message::KbRefresh | Message::KbEdit(_) | Message::KbAdd | Message::KbEditCustom(_) | Message::KbChange(_) | Message::KbDisable(_) | Message::KbRemoveCustom(_) | Message::KbReload | Message::KbLabel(_) | Message::KbCommand(_) | Message::KbCancel | Message::KbInput(_) | Message::KbRecord | Message::KbKey(..) | Message::KbFilter(_) | Message::KbSave | Message::KbClear(_) | Message::KbSaved(_) | Message::KbCopyLine => self.kb_update(message),
             Message::Window(secs) => {
                 self.window = secs;
                 self.refresh_charts();
@@ -1884,14 +1896,15 @@ mod tests {
     }
 
     fn kb_loaded(connected: bool, hypr_ok: bool) -> super::shortcuts::Loaded {
-        use ideapad_control_core::keybinds::{Bind, HyprBind};
+        use ideapad_control_core::keybinds::{Bind, Config, Custom, HyprBind};
+        let hb = |modmask: u32, key: &str, desc: &str, arg: &str| HyprBind { modmask, key: key.into(), description: desc.into(), dispatcher: "exec".into(), arg: arg.into(), submap: String::new() };
+        let mut config = Config::from_binds(vec![Bind { action: "profile-cycle".into(), keys: "SUPER + F5".into() }]);
+        config = config.with_custom(Custom::new("SUPER + K", "WhatRust", "whatrust", "").unwrap(), None).unwrap();
+        config = config.with_custom(Custom::new("SUPER + Return", "", "", "Run: kitty").unwrap(), None).unwrap();
         super::shortcuts::Loaded {
-            binds: vec![Bind { action: "profile-cycle".into(), keys: "SUPER + F5".into() }],
-            hypr: if hypr_ok {
-                Ok(vec![HyprBind { modmask: 64, key: "F9".into(), description: "Lock screen".into(), dispatcher: "exec".into(), arg: "hyprlock".into(), submap: String::new() }])
-            } else {
-                Err("not running".into())
-            },
+            config,
+            explained: if hypr_ok { vec!["Lock screen".into(), "Run: app2unit -- brave".into(), "Run: kitty".into()] } else { vec![] },
+            hypr: if hypr_ok { Ok(vec![hb(64, "F9", "Lock screen", "hyprlock"), hb(64, "W", "", "brave"), hb(64, "Return", "", "kitty")]) } else { Err("not running".into()) },
             connected: connected.then(|| std::path::PathBuf::from("/home/u/.config/caelestia/hypr-user.lua")),
         }
     }
@@ -1915,6 +1928,15 @@ mod tests {
             let _ = a.update(Message::KbFilter("lock".into()));
             let _ = a.view();
             let _ = a.update(Message::KbCancel);
+            let _ = a.update(Message::KbAdd);
+            let _ = a.view();
+            let _ = a.update(Message::KbCommand("x".into()));
+            let _ = a.view();
+            let _ = a.update(Message::KbChange(1));
+            let _ = a.view();
+            let _ = a.update(Message::KbEditCustom("SUPER + K".into()));
+            let _ = a.view();
+            let _ = a.update(Message::KbCancel);
         }
         let _ = a.update(Message::KbKey(Key::Named(Named::F1), Modifiers::LOGO)); // ignored when not recording
     }
@@ -1924,9 +1946,10 @@ mod tests {
         let mut a = app();
         let _ = a.update(Message::KbLoaded(Box::new(kb_loaded(true, true))));
         let _ = a.update(Message::KbEdit("profile-cycle".into()));
-        assert_eq!((a.kb.edit.as_deref(), a.kb.input.as_str()), (Some("profile-cycle"), "SUPER + F5"));
+        let e = a.kb.edit.clone().unwrap();
+        assert_eq!((e.target, e.keys.as_str()), (super::shortcuts::Target::Action("profile-cycle".into()), "SUPER + F5"));
         let _ = a.update(Message::KbEdit("cpu-boost-toggle".into()));
-        assert_eq!(a.kb.input, "", "an action without a shortcut starts empty");
+        assert_eq!(a.kb.edit.as_ref().unwrap().keys, "", "an action without a shortcut starts empty");
         let _ = a.update(Message::KbCancel);
         assert!(a.kb.edit.is_none() && !a.kb.recording);
     }
@@ -1938,18 +1961,18 @@ mod tests {
         let _ = a.update(Message::KbLoaded(Box::new(kb_loaded(true, true))));
         let _ = a.update(Message::KbEdit("cpu-boost-toggle".into()));
         let _ = a.update(Message::KbKey(Key::Named(Named::F6), Modifiers::LOGO));
-        assert_eq!(a.kb.input, "", "keys are ignored until Record is pressed");
+        assert_eq!(a.kb.edit.as_ref().unwrap().keys, "", "keys are ignored until Record is pressed");
         let _ = a.update(Message::KbRecord);
         assert!(a.kb.recording);
         let _ = a.update(Message::KbKey(Key::Named(Named::Super), Modifiers::LOGO));
-        assert!(a.kb.recording && a.kb.input.is_empty(), "a modifier alone keeps listening");
+        assert!(a.kb.recording && a.kb.edit.as_ref().unwrap().keys.is_empty(), "a modifier alone keeps listening");
         let _ = a.update(Message::KbKey(Key::Named(Named::F6), Modifiers::LOGO | Modifiers::CTRL));
-        assert_eq!(a.kb.input, "SUPER + CTRL + F6");
+        assert_eq!(a.kb.edit.as_ref().unwrap().keys, "SUPER + CTRL + F6");
         assert!(!a.kb.recording);
         let _ = a.update(Message::KbRecord);
         let _ = a.update(Message::KbKey(Key::Named(Named::Escape), Modifiers::empty()));
         assert!(!a.kb.recording);
-        assert_eq!(a.kb.input, "SUPER + CTRL + F6", "Escape leaves what was there");
+        assert_eq!(a.kb.edit.as_ref().unwrap().keys, "SUPER + CTRL + F6", "Escape leaves what was there");
     }
 
     #[test]
@@ -1961,8 +1984,63 @@ mod tests {
             let _ = a.update(Message::KbInput(bad.into()));
             let _ = a.update(Message::KbSave);
             assert!(!a.busy, "{bad:?} must not start a save");
-            assert_eq!(a.kb.edit.as_deref(), Some("cpu-boost-toggle"));
+            assert_eq!(a.kb.edit.as_ref().map(|e| e.target.clone()), Some(super::shortcuts::Target::Action("cpu-boost-toggle".into())));
         }
+    }
+
+    #[test]
+    fn a_new_custom_shortcut_is_filled_in_checked_and_cancelled() {
+        use super::shortcuts::{custom_problem, Target};
+        let mut a = app();
+        let _ = a.update(Message::KbLoaded(Box::new(kb_loaded(true, true))));
+        let _ = a.update(Message::KbAdd);
+        assert_eq!(a.kb.edit.as_ref().unwrap().target, Target::Custom(None));
+        let check = |a: &App| custom_problem(a.kb.loaded.as_ref().unwrap(), a.kb.edit.as_ref().unwrap());
+        assert!(check(&a).is_some(), "empty is not saveable");
+        let _ = a.update(Message::KbInput("super+j".into()));
+        let _ = a.update(Message::KbLabel("WhatRust".into()));
+        assert!(check(&a).unwrap().contains("Type the command"));
+        let _ = a.update(Message::KbCommand("whatrust --minimized".into()));
+        assert_eq!(check(&a), None);
+        let _ = a.update(Message::KbInput("SUPER + K".into()));
+        assert!(check(&a).unwrap().contains("WhatRust"), "that combination is already one of your own");
+        let _ = a.view();
+        let _ = a.update(Message::KbCancel);
+        assert!(a.kb.edit.is_none());
+    }
+
+    #[test]
+    fn change_on_a_listed_shortcut_fixes_its_keys_and_remembers_what_it_replaces() {
+        use super::shortcuts::{custom_problem, Target};
+        let mut a = app();
+        let _ = a.update(Message::KbLoaded(Box::new(kb_loaded(true, true))));
+        let _ = a.update(Message::KbChange(1)); // SUPER + W: "Run: app2unit -- brave"
+        let e = a.kb.edit.clone().unwrap();
+        assert_eq!((e.keys.as_str(), e.replaces.as_str(), e.target), ("SUPER + W", "Run: app2unit -- brave", Target::Custom(None)));
+        let _ = a.update(Message::KbInput("SUPER + Q".into())); // keys are fixed while replacing; typing there is ignored by the view, but even if sent it would be re-checked
+        let _ = a.update(Message::KbInput("SUPER + W".into()));
+        assert!(custom_problem(a.kb.loaded.as_ref().unwrap(), a.kb.edit.as_ref().unwrap()).unwrap().contains("Type the command"));
+        let _ = a.update(Message::KbCommand("app2unit -- firefox".into()));
+        assert_eq!(custom_problem(a.kb.loaded.as_ref().unwrap(), a.kb.edit.as_ref().unwrap()), None, "taking over your own bind is allowed");
+        let _ = a.view();
+        // A bind this app already changed opens that change for editing instead of stacking a second one.
+        let _ = a.update(Message::KbChange(2)); // SUPER + Return, already switched off by this app
+        assert_eq!(a.kb.edit.as_ref().unwrap().target, Target::Custom(Some("SUPER + Return".into())));
+        let _ = a.update(Message::KbChange(99)); // a stale row does nothing
+        assert_eq!(a.kb.edit.as_ref().unwrap().keys, "SUPER + Return");
+    }
+
+    #[test]
+    fn switching_off_and_removing_do_nothing_while_something_is_saving() {
+        let mut a = app();
+        let _ = a.update(Message::KbLoaded(Box::new(kb_loaded(true, true))));
+        a.busy = true;
+        let before = a.status.clone();
+        let _ = a.update(Message::KbDisable(0));
+        let _ = a.update(Message::KbRemoveCustom("SUPER + K".into()));
+        let _ = a.update(Message::KbClear("profile-cycle".into()));
+        assert_eq!(a.status, before);
+        let _ = a.update(Message::KbDisable(99)); // out of range: ignored
     }
 
     #[test]

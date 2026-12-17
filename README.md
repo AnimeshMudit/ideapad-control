@@ -221,15 +221,25 @@ ideapad-control report                   # what this laptop exposes, to paste in
 
 ### Keyboard shortcuts (Hyprland)
 
-The **Shortcuts** page lists every key bind Hyprland has and lets you give this app's actions
-their own: switch or cycle the power profile, toggle CPU boost, Fn lock, USB charging or auto
-power mode, step the keyboard backlight, choose fast or standard charging, apply any of your
-presets, or open the window. Battery conservation mode is deliberately not an action: it is a
-setting to choose on purpose, never one to flip with a stray key press.
+The **Shortcuts** page does three things:
 
-Your own Hyprland config is never edited. The shortcuts are kept in `~/.config/ideapad-control/`,
-written as a small Lua file, and applied to the running session immediately. To have them load at
-login, add this one line to your own config once (with Caelestia that is
+- **This app's actions**: give a key combination to switching or cycling the power profile, toggling
+  CPU boost, Fn lock, USB charging or auto power mode, stepping the keyboard backlight, choosing fast
+  or standard charging, applying any of your presets, or opening the window. Battery conservation
+  mode is deliberately not an action: it is a setting to choose on purpose, never one to flip with a
+  stray key press.
+- **Your own shortcuts**: run any command on a key (`SUPER + K` for a program you use), or take over a
+  shortcut you already have, for example make `SUPER + W` open Firefox instead of Brave, or switch a
+  shortcut off.
+- **Everything Hyprland has bound**, with what each one does in words ("Run: caelestia shell -k",
+  "Global shortcut caelestia:launcher") instead of the opaque "Lua function" Hyprland reports. Each
+  row has **Change** (replace what it runs) and **Switch off**.
+
+Your own Hyprland config is never edited. Everything is kept in `~/.config/ideapad-control/`, written
+as a small Lua file and applied to the running session immediately. That file loads *after* your own
+binds, which is how a change or a switch-off wins over yours; removing it hands the key back at the
+next Hyprland reload (the page has a **Reload Hyprland** button, which also puts this app's shortcuts
+back). To have them load at login, add this one line to your own config once (with Caelestia that is
 `~/.config/caelestia/hypr-user.lua`); the page shows it with a copy button:
 
 ```lua
@@ -239,18 +249,29 @@ pcall(dofile, os.getenv("HOME") .. "/.config/ideapad-control/hyprland-binds.lua"
 From the command line:
 
 ```bash
-ideapad-control keybinds actions                       # what can be bound
+ideapad-control keybinds all lock                      # every Hyprland bind mentioning "lock", explained
+ideapad-control keybinds actions                       # this app's actions
 ideapad-control keybinds set profile-cycle "SUPER + F5"
 ideapad-control keybinds set preset:Gaming "SUPER + ALT + G"
-ideapad-control keybinds all lock                      # every Hyprland bind containing "lock"
-ideapad-control keybinds remove profile-cycle
+ideapad-control keybinds add "SUPER + J" "whatrust --minimized" --name WhatRust
+ideapad-control keybinds change "SUPER + W" "app2unit -- firefox" --name Firefox   # take over a bind
+ideapad-control keybinds disable "SUPER + Return"      # switch a bind off
+ideapad-control keybinds remove "SUPER + W"            # hand the key back (at the next reload)
 ```
 
-A combination Hyprland already uses is refused (`--force` takes it over while this app's binds are
-loaded), and so is a bare key without a modifier. Pressing a shortcut that changes a setting goes
-through the same authorization as the window does, which you only have to give once every few
-minutes. This was written and tested against Hyprland 0.57.2 with its Lua config, and needs `hyprctl` on
-your path. Other versions and other compositors are untested or unsupported.
+`set` and `add` refuse a combination something else already uses (`--force` takes it over, and
+`change` is the deliberate way to do it, remembering what it replaced). A bare key without a modifier
+is refused too. Pass a command that has flags of its own as one quoted argument. The command runs as
+you, through a shell, when you press the keys; pressing one of this app's actions that changes a
+setting goes through the same authorization as the window does, remembered for a few minutes.
+
+How the explanations work: Hyprland's Lua runtime keeps, for every bind, the function behind it. The
+app asks it (read-only) for each function's arguments, or for its source file and line range, and
+reads those lines from your own config to say what they do. A function it cannot read is labelled
+"Lua function" with its file and line.
+
+This was written and tested against Hyprland 0.57.2 with its Lua config (Caelestia), and needs
+`hyprctl` on your path. Other versions and other compositors are untested or unsupported.
 
 ### Shell completions
 

@@ -37,6 +37,7 @@ _ideapad_control() {
         '--window[history window]:seconds: ' \
         '--dry-run[show what would change, change nothing]' \
         '--force[take over a key combination another bind uses]' \
+        '--name[name for a custom shortcut]:name: ' \
         '--direct[do not use the daemon]' \
         '--bus[which D-Bus bus]:bus:(system session)' \
         '--root[use a fake sysfs tree (testing)]:directory:_files -/' \
@@ -68,7 +69,7 @@ _ideapad_control() {
                     esac ;;
                 keybinds)
                     case $CURRENT in
-                        2) values=(list all actions set remove apply setup); _describe 'keybinds command' values && ret=0 ;;
+                        2) values=(list all actions set add change disable remove reload apply setup); _describe 'keybinds command' values && ret=0 ;;
                         3) case $words[2] in
                                set|remove) values=(${(f)"$(ideapad-control __complete actions 2>/dev/null)"}); (( $#values )) && compadd -a values && ret=0 ;;
                            esac ;;

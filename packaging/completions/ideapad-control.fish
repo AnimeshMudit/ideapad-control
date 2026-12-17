@@ -24,7 +24,7 @@ function __ic_words
             continue
         end
         switch $w
-            case --bus --root --window
+            case --bus --root --window --name
                 set skip 1
             case '-*'
             case '*'
@@ -51,6 +51,7 @@ complete -c ideapad-control -l csv -d 'CSV output'
 complete -c ideapad-control -l window -x -d 'History window in seconds'
 complete -c ideapad-control -l dry-run -d 'Show what would change, change nothing'
 complete -c ideapad-control -l force -d 'Take over a key combination another bind uses'
+complete -c ideapad-control -l name -x -d 'Name for a custom shortcut'
 complete -c ideapad-control -l direct -d 'Do not use the daemon'
 complete -c ideapad-control -l bus -x -a 'system session' -d 'Which D-Bus bus'
 complete -c ideapad-control -l root -r -d 'Use a fake sysfs tree (testing)'
@@ -73,5 +74,5 @@ complete -c ideapad-control -n '__ic_at 1 preset' -a 'list apply save delete'
 complete -c ideapad-control -n '__ic_at 2 preset; and contains -- (__ic_words)[2] apply delete save' -a '(ideapad-control __complete presets 2>/dev/null)'
 
 # keybinds
-complete -c ideapad-control -n '__ic_at 1 keybinds' -a 'list all actions set remove apply setup'
+complete -c ideapad-control -n '__ic_at 1 keybinds' -a 'list all actions set add change disable remove reload apply setup'
 complete -c ideapad-control -n '__ic_at 2 keybinds; and contains -- (__ic_words)[2] set remove' -a '(ideapad-control __complete actions 2>/dev/null)'

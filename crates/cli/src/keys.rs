@@ -2,8 +2,8 @@
 
 use super::{fail_msg, set_control, usage_err};
 use ideapad_control_client::Client;
-use ideapad_control_core::control::{find_control, SystemRunner};
-use ideapad_control_core::keybinds::{self, Bind, HyprBind, Step};
+use ideapad_control_core::control::{find_control, Runner, SystemRunner};
+use ideapad_control_core::keybinds::{self, Config, HyprBind, Step};
 use ideapad_control_core::Sysfs;
 use std::io::Write as _;
 use std::path::PathBuf;
@@ -75,10 +75,6 @@ fn on_off(b: bool) -> &'static str {
     if b { "on" } else { "off" }
 }
 
-fn describe(b: &HyprBind) -> String {
-    b.summary()
-}
-
 fn print_setup(home: &std::path::Path) {
     match keybinds::connected_in(home) {
         Some(f) => println!("loaded at login by: {}", f.display()),
@@ -91,11 +87,16 @@ fn print_setup(home: &std::path::Path) {
     }
 }
 
-pub fn run(client: Option<&Client>, args: &[String], force: bool) -> ExitCode {
+/// What each of Hyprland's binds does, in words (one entry per bind, same order).
+fn explain(list: &[HyprBind]) -> Vec<String> {
+    keybinds::explain_all(&SystemRunner, list, &keybinds::read_lua_source)
+}
+
+pub fn run(client: Option<&Client>, args: &[String], force: bool, name: Option<&str>) -> ExitCode {
     let Some(home) = home() else { return fail_msg("HOME is not set to an absolute path") };
-    let binds = keybinds::load(&home);
+    let config = keybinds::load(&home);
     let presets = preset_names(client);
-    let all = keybinds::all_actions(&presets, &binds);
+    let all = keybinds::all_actions(&presets, &config.binds);
     let sub = args.first().map(String::as_str).unwrap_or("list");
 
     match sub {
@@ -111,19 +112,26 @@ pub fn run(client: Option<&Client>, args: &[String], force: bool) -> ExitCode {
         }
         "list" => {
             let hypr = keybinds::read_hypr_binds(&SystemRunner);
-            if binds.is_empty() {
+            if config.is_empty() {
                 println!("no shortcuts yet. Add one with: ideapad-control keybinds set <action> \"SUPER + F5\"");
-                println!("(see `ideapad-control keybinds actions` for the actions)");
+                println!("(see `ideapad-control keybinds actions` for the actions, or `keybinds add` for any command)");
             }
-            for b in &binds {
+            let live = |keys: &str, label: &str| match &hypr {
+                Ok(h) if h.iter().any(|x| x.is_ours() && x.keys_text().eq_ignore_ascii_case(keys) && x.description.ends_with(label)) => "active now",
+                Ok(_) => "saved, not active in this session",
+                Err(_) => "saved",
+            };
+            for b in &config.binds {
                 let label = all.iter().find(|a| a.id == b.action).map(|a| a.label.as_str()).unwrap_or("(unknown action)");
-                let state = match &hypr {
-                    Ok(h) if h.iter().any(|x| x.is_ours() && x.keys_text().eq_ignore_ascii_case(&b.keys) && x.description.ends_with(label)) => "active now",
-                    Ok(_) => "saved, not active in this session",
-                    Err(_) => "saved",
-                };
                 let clash = hypr.as_ref().map(|h| keybinds::conflicts(&b.keys, h).len()).unwrap_or(0);
-                println!("{:<22} {:<30} {state}{}", b.keys, label, if clash > 0 { format!("  (also used by {clash} other bind(s))") } else { String::new() });
+                println!("{:<26} {:<34} {}{}", b.keys, label, live(&b.keys, label), if clash > 0 { format!("  (also used by {clash} other bind(s))") } else { String::new() });
+            }
+            for c in &config.customs {
+                let what = if c.is_disable() { "(disabled)".to_string() } else { format!("runs: {}", c.command) };
+                println!("{:<26} {:<34} {}", c.keys, c.label, what);
+                if !c.replaces.is_empty() {
+                    println!("{:<26} replaces: {}", "", c.replaces);
+                }
             }
             println!();
             print_setup(&home);
@@ -131,11 +139,12 @@ pub fn run(client: Option<&Client>, args: &[String], force: bool) -> ExitCode {
         }
         "all" => match keybinds::read_hypr_binds(&SystemRunner) {
             Ok(list) => {
+                let words = explain(&list);
                 let filter = args.get(1).map(|s| s.to_ascii_lowercase());
                 // Writing through a handle (not println!) so `| head` ends quietly instead of panicking.
                 let mut out = std::io::stdout().lock();
-                for b in list.iter().filter(|b| filter.as_ref().is_none_or(|f| format!("{} {}", b.keys_text(), describe(b)).to_ascii_lowercase().contains(f))) {
-                    if writeln!(out, "{}{:<28} {}", if b.is_ours() { "* " } else { "  " }, b.keys_text(), describe(b)).is_err() {
+                for (b, what) in list.iter().zip(&words).filter(|(b, w)| filter.as_ref().is_none_or(|f| format!("{} {w}", b.keys_text()).to_ascii_lowercase().contains(f))) {
+                    if writeln!(out, "{}{:<28} {}", if b.is_ours() { "* " } else { "  " }, b.keys_text(), what).is_err() {
                         return ExitCode::SUCCESS;
                     }
                 }
@@ -149,55 +158,143 @@ pub fn run(client: Option<&Client>, args: &[String], force: bool) -> ExitCode {
             if !all.iter().any(|a| &a.id == action) {
                 return fail_msg(&format!("unknown action '{action}' (see `ideapad-control keybinds actions`)"));
             }
-            let new = match keybinds::with_bind(&binds, action, keys) {
+            let new = match config.with_action(action, keys) {
                 Ok(n) => n,
                 Err(e) => return fail_msg(&e),
             };
-            let canonical = new.iter().find(|b| &b.action == action).map(|b| b.keys.clone()).unwrap_or_default();
-            match keybinds::read_hypr_binds(&SystemRunner) {
-                Ok(h) => {
-                    let clashes = keybinds::conflicts(&canonical, &h);
-                    if !clashes.is_empty() {
-                        for c in &clashes {
-                            eprintln!("{canonical} is already used by: {}", describe(c));
-                        }
-                        if !force {
-                            return fail_msg("pick another combination, or repeat with --force to take it over while this app's binds are loaded");
-                        }
-                    }
-                }
-                Err(e) => eprintln!("note: could not read Hyprland's binds ({e}), so conflicts were not checked"),
+            let canonical = new.binds.iter().find(|b| &b.action == action).map(|b| b.keys.clone()).unwrap_or_default();
+            if let Some(code) = refuse_conflict(&canonical, force) {
+                return code;
             }
-            save_and_apply(&home, &binds, &new, &all, &canonical, action)
+            save_and_apply(&home, &config, &new, &all, &format!("{action}: {canonical}"))
+        }
+        "add" | "change" => {
+            let usage = if sub == "add" { "keybinds add <keys> <command> [--name <name>]" } else { "keybinds change <keys> <command> [--name <name>]" };
+            let (Some(keys), true) = (args.get(1), args.len() >= 3) else { return usage_err(usage) };
+            let command = args[2..].join(" ");
+            let canonical = match keybinds::parse_keys(keys) {
+                Ok(k) => k,
+                Err(e) => return fail_msg(&e),
+            };
+            let replaces = if sub == "change" { replaced_text(&canonical) } else { String::new() };
+            if sub == "add" {
+                if let Some(code) = refuse_conflict_hint(&canonical, force, &format!("to replace it, use: ideapad-control keybinds change \"{canonical}\" \"{command}\"")) {
+                    return code;
+                }
+            }
+            let editing = config.customs.iter().find(|c| c.keys.eq_ignore_ascii_case(&canonical)).map(|c| c.keys.clone());
+            let replaces = if replaces.is_empty() { editing.as_ref().and_then(|k| config.customs.iter().find(|c| &c.keys == k)).map(|c| c.replaces.clone()).unwrap_or_default() } else { replaces };
+            let custom = match keybinds::Custom::new(&canonical, name.unwrap_or(""), &command, &replaces) {
+                Ok(c) => c,
+                Err(e) => return fail_msg(&e),
+            };
+            let label = custom.label.clone();
+            let new = match config.with_custom(custom, editing.as_deref()) {
+                Ok(n) => n,
+                Err(e) => return fail_msg(&e),
+            };
+            save_and_apply(&home, &config, &new, &all, &format!("{canonical}: {label} -> {command}"))
+        }
+        "disable" => {
+            let [_, keys] = args else { return usage_err("keybinds disable <keys>") };
+            let canonical = match keybinds::parse_keys(keys) {
+                Ok(k) => k,
+                Err(e) => return fail_msg(&e),
+            };
+            let replaces = replaced_text(&canonical);
+            if replaces.is_empty() {
+                return fail_msg(&format!("nothing in Hyprland is bound to {canonical}, so there is nothing to disable"));
+            }
+            let custom = match keybinds::Custom::new(&canonical, "", "", &replaces) {
+                Ok(c) => c,
+                Err(e) => return fail_msg(&e),
+            };
+            let editing = config.customs.iter().find(|c| c.keys.eq_ignore_ascii_case(&canonical)).map(|c| c.keys.clone());
+            let new = match config.with_custom(custom, editing.as_deref()) {
+                Ok(n) => n,
+                Err(e) => return fail_msg(&e),
+            };
+            save_and_apply(&home, &config, &new, &all, &format!("{canonical}: disabled (was: {replaces})"))
         }
         "remove" => {
-            let [_, action] = args else { return usage_err("keybinds remove <action>") };
-            if !binds.iter().any(|b| &b.action == action) {
-                return fail_msg(&format!("no shortcut is set for '{action}'"));
-            }
-            let new = keybinds::without_bind(&binds, action);
-            save_and_apply(&home, &binds, &new, &all, "", action)
+            let [_, what] = args else { return usage_err("keybinds remove <action or keys>") };
+            // Keys (a custom bind or an override) or an action id.
+            let by_keys = keybinds::parse_keys(what).ok().and_then(|k| config.customs.iter().find(|c| c.keys.eq_ignore_ascii_case(&k)).cloned());
+            let (new, msg) = if let Some(c) = by_keys {
+                let note = if c.replaces.is_empty() { String::new() } else { format!(" (this took over: {}; it returns at the next Hyprland reload, or run: hyprctl reload)", c.replaces) };
+                (config.without_custom(&c.keys), format!("{}: removed{note}", c.keys))
+            } else if config.binds.iter().any(|b| &b.action == what) {
+                (config.without_action(what), format!("{what}: shortcut removed"))
+            } else {
+                return fail_msg(&format!("no shortcut is set for '{what}'"));
+            };
+            save_and_apply(&home, &config, &new, &all, &msg)
         }
-        "apply" => save_and_apply(&home, &binds, &binds, &all, "", ""),
+        "reload" => match SystemRunner.run("hyprctl", &["reload"]) {
+            Ok(_) => {
+                println!("Hyprland reloaded its config");
+                ExitCode::SUCCESS
+            }
+            Err(e) => fail_msg(&format!("hyprctl reload failed: {e}")),
+        },
+        "apply" => save_and_apply(&home, &config, &config, &all, ""),
         "setup" => {
             print_setup(&home);
             ExitCode::SUCCESS
         }
-        other => usage_err(&format!("keybinds: expected list, all, actions, set, remove, apply or setup, got '{other}'")),
+        other => usage_err(&format!("keybinds: expected list, all, actions, set, add, change, disable, remove, reload, apply or setup, got '{other}'")),
     }
 }
 
-fn save_and_apply(home: &std::path::Path, old: &[Bind], new: &[Bind], all: &[keybinds::Action], keys: &str, action: &str) -> ExitCode {
+/// What Hyprland currently has on this combination, in words (empty when nothing, or when it is
+/// already one of this app's own).
+fn replaced_text(canonical: &str) -> String {
+    match keybinds::read_hypr_binds(&SystemRunner) {
+        Ok(h) => {
+            let hit: Vec<HyprBind> = keybinds::conflicts(canonical, &h).into_iter().cloned().collect();
+            explain(&hit).join("; ")
+        }
+        Err(_) => String::new(),
+    }
+}
+
+fn refuse_conflict(canonical: &str, force: bool) -> Option<ExitCode> {
+    refuse_conflict_hint(canonical, force, "pick another combination, or repeat with --force to take it over while this app's binds are loaded")
+}
+
+fn refuse_conflict_hint(canonical: &str, force: bool, hint: &str) -> Option<ExitCode> {
+    match keybinds::read_hypr_binds(&SystemRunner) {
+        Ok(h) => {
+            let clashes: Vec<HyprBind> = keybinds::conflicts(canonical, &h).into_iter().cloned().collect();
+            if clashes.is_empty() {
+                return None;
+            }
+            for (c, what) in clashes.iter().zip(explain(&clashes)) {
+                let _ = c;
+                eprintln!("{canonical} is already used by: {what}");
+            }
+            if force {
+                None
+            } else {
+                Some(fail_msg(hint))
+            }
+        }
+        Err(e) => {
+            eprintln!("note: could not read Hyprland's binds ({e}), so conflicts were not checked");
+            None
+        }
+    }
+}
+
+fn save_and_apply(home: &std::path::Path, old: &Config, new: &Config, all: &[keybinds::Action], message: &str) -> ExitCode {
     let (cli, gui) = program_paths();
     if let Err(e) = keybinds::save(home, new, all, &cli, &gui) {
         return fail_msg(&format!("could not save under {}: {e}", keybinds::config_dir(home).display()));
     }
-    if keys.is_empty() && !action.is_empty() {
-        println!("{action}: shortcut removed");
-    } else if !keys.is_empty() {
-        println!("{action}: {keys}");
+    if message.is_empty() {
+        println!("saved {} shortcut(s)", new.binds.len() + new.customs.len());
     } else {
-        println!("saved {} shortcut(s)", new.len());
+        println!("{message}");
     }
     match keybinds::apply_live(&SystemRunner, old, new, &keybinds::lua_path(home)) {
         Ok(()) => println!("applied to the running Hyprland"),
@@ -212,7 +309,7 @@ pub fn complete(client: Option<&Client>, what: Option<&str>) -> ExitCode {
     let names: Vec<String> = match what {
         Some("actions") => {
             let binds = home().map(|h| keybinds::load(&h)).unwrap_or_default();
-            keybinds::all_actions(&preset_names(client), &binds).into_iter().map(|a| a.id).collect()
+            keybinds::all_actions(&preset_names(client), &binds.binds).into_iter().map(|a| a.id).collect()
         }
         Some("presets") => preset_names(client),
         Some("controls") => ideapad_control_core::control::all_controls().iter().map(|c| c.id().to_string()).collect(),
