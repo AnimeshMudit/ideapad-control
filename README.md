@@ -133,7 +133,7 @@ needing attention), **Controls**, **Insights**, **Shortcuts** and **Settings**.
 | **No service?** | A banner says what is switched off; **Find out why** runs the `doctor` checks in place. |
 | **Plain language** | A "?" explains each setting (the Settings glossary has the same text); errors say what to do. A first-run card points out the useful things. |
 | **Appearance** | Dark (default) or Light, remembered. Body text is 4.5:1 contrast or better in both (tested). Does not follow the system setting. |
-| **Motion** | Pages fade a little; Settings → Reduced makes everything instant. Nothing animates while nothing changes. |
+| **Motion** | A pill slides between options and tabs, switches glide, pages fade in a little, and mouse-wheel scrolling eases (about 110 px a notch, more in a taller window; touchpads are left as they are). Settings → Reduced makes everything instant. Nothing animates while nothing changes. |
 | **Remembered** | Page, pinned readings, appearance, motion: `~/.config/ideapad-control/gui`. |
 | **Layout** | Adapts from about 500 px wide (half a screen) up to full screen. |
 

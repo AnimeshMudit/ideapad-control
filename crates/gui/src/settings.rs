@@ -1,6 +1,7 @@
 //! The Settings page: this laptop, the health checks, the window's keys, what it remembers, and about.
 
 use crate::daemon_help::checks_list;
+use crate::pill::{segmented, Seg};
 use crate::theme::{self, col};
 use crate::{panel, summary_row, App, Layout, Message};
 use iced::widget::{button, column, row, space, text};
@@ -56,29 +57,27 @@ impl App {
 
     /// Dark or light colours.
     fn settings_appearance(&self, lay: Layout) -> Element<'_, Message> {
-        let buttons: Vec<Element<'_, Message>> = theme::Appearance::ALL
+        let segs = theme::Appearance::ALL
             .iter()
             .map(|(label, a)| {
                 let selected = self.appearance == *a;
-                let b = button(text(*label).size(theme::ty::SMALL)).padding([7, 16]).style(theme::segment_glow(self.glow("appearance", label, selected)));
-                if selected { b } else { b.on_press(Message::SetAppearance(*a)) }.into()
+                Seg { label: (*label).to_string(), glow: self.glow("appearance", label, selected), press: (!selected).then_some(Message::SetAppearance(*a)) }
             })
             .collect();
-        let switch = iced::widget::container(row(buttons).spacing(2)).padding(3).style(theme::inset);
+        let switch = iced::widget::container(segmented(segs, theme::ty::SMALL, 16.0, theme::Look::Accent)).padding(3).style(theme::inset);
         panel(lay.head("Appearance", "Dark is easier on the eyes in a dim room; Light reads better in daylight. Your choice is remembered.", switch.into()))
     }
 
     /// Whether pages and buttons fade, or change at once.
     fn settings_motion(&self, lay: Layout) -> Element<'_, Message> {
-        let buttons: Vec<Element<'_, Message>> = crate::MOTION_CHOICES
+        let segs = crate::MOTION_CHOICES
             .iter()
             .map(|(label, reduced)| {
                 let selected = self.reduce_motion == *reduced;
-                let b = button(text(*label).size(theme::ty::SMALL)).padding([7, 16]).style(theme::segment_glow(self.glow("motion", label, selected)));
-                if selected { b } else { b.on_press(Message::SetMotion(*reduced)) }.into()
+                Seg { label: (*label).to_string(), glow: self.glow("motion", label, selected), press: (!selected).then_some(Message::SetMotion(*reduced)) }
             })
             .collect();
-        let switch = iced::widget::container(row(buttons).spacing(2)).padding(3).style(theme::inset);
+        let switch = iced::widget::container(segmented(segs, theme::ty::SMALL, 16.0, theme::Look::Accent)).padding(3).style(theme::inset);
         panel(lay.head("Motion", "Reduced makes pages and buttons change at once instead of fading and sliding. The window uses no animation while nothing is changing either way.", switch.into()))
     }
 

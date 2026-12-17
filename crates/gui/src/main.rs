@@ -21,6 +21,8 @@ const APP_ID: &str = "ideapad-control";
 
 mod chart;
 mod perf;
+mod pill;
+mod smooth;
 mod summary;
 mod theme;
 
@@ -36,9 +38,10 @@ mod ui_state;
 use chart::{Bolt, Chart, Series, YRange};
 use iced::widget::scrollable::AbsoluteOffset;
 use iced::animation::{Animation, Easing};
-use iced::widget::{operation, stack, Id, button, canvas, column, container, responsive, row, scrollable, space, text, text_input};
+use iced::widget::{mouse_area, operation, stack, Id, button, canvas, column, container, responsive, row, scrollable, space, text, text_input};
 use iced::widget::text::Wrapping;
 use iced::time::Instant;
+use pill::{segmented, Seg};
 use iced::{clipboard, time, window, Alignment, Color, Element, Length, Padding, Size, Subscription, Task};
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -271,6 +274,10 @@ enum Message {
     DismissTips,
     /// Settings: reduce (true) or restore (false) motion.
     SetMotion(bool),
+    /// The mouse wheel turned over the page.
+    Wheel(iced::mouse::ScrollDelta),
+    /// The page's scroll position or size changed.
+    Scrolled(scrollable::Viewport),
     /// Settings: dark or light colours.
     SetAppearance(theme::Appearance),
     /// Switch between the charts and the readings on the Insights page.
@@ -325,6 +332,11 @@ enum Message {
     Shot(window::Screenshot),
     ShotWindow(Option<window::Id>),
     ShotNext,
+}
+
+/// Move the page body to this offset from the top.
+fn scroll_page_to(y: f32) -> Task<Message> {
+    operation::scroll_to::<Message>(Id::new(BODY), AbsoluteOffset { x: Some(0.0), y: Some(y) })
 }
 
 /// Id of the scrollable page body (used by the developer screenshot to scroll it).
@@ -401,6 +413,9 @@ struct App {
     tips_done: bool,
     /// Pages and buttons change instantly instead of fading and sliding.
     reduce_motion: bool,
+    /// Where wheel scrolling is gliding to.
+    smooth: smooth::Smooth,
+    smooth_at: Instant,
     appearance: theme::Appearance,
 }
 
@@ -535,6 +550,8 @@ impl App {
             insights: InsightsView::Charts,
             tips_done: false,
             reduce_motion: false,
+            smooth: smooth::Smooth::default(),
+            smooth_at: Instant::now(),
             appearance: theme::Appearance::Dark,
         };
         // Remember the page and pins between runs (not in tests or developer screenshots).
@@ -780,6 +797,29 @@ impl App {
                 if !self.animating(Instant::now()) {
                     self.now = Instant::now(); // settle on the final values
                 }
+                if self.smooth.active {
+                    let dt = at.saturating_duration_since(self.smooth_at).as_secs_f32().min(0.05);
+                    self.smooth_at = at;
+                    return scroll_page_to(self.smooth.step(dt));
+                }
+                Task::none()
+            }
+            Message::Wheel(delta) => match delta {
+                iced::mouse::ScrollDelta::Lines { y, .. } => {
+                    self.smooth.notch(y);
+                    if self.reduce_motion {
+                        return scroll_page_to(self.smooth.snap());
+                    }
+                    if self.smooth.active {
+                        self.smooth_at = Instant::now();
+                    }
+                    Task::none()
+                }
+                // A touchpad already glides and coasts by itself; smoothing it again would only add lag.
+                iced::mouse::ScrollDelta::Pixels { y, .. } => scroll_page_to(self.smooth.jump(y)),
+            },
+            Message::Scrolled(view) => {
+                self.smooth.sync(view.absolute_offset().y, (view.content_bounds().height - view.bounds().height).max(0.0), view.bounds().height);
                 Task::none()
             }
             Message::Page(p) => {
@@ -1073,6 +1113,7 @@ impl App {
 
     fn animating(&self, at: Instant) -> bool {
         self.page_anim.is_animating(at)
+            || self.smooth.active
             || self.glows.values().any(|a| a.is_animating(at))
     }
 
@@ -1226,9 +1267,12 @@ impl App {
         };
         let t = self.page_anim.interpolate_with(|v| v, self.now);
         let padding = Padding { top: 22.0 + (1.0 - t) * 10.0, right: 24.0, bottom: 22.0, left: 24.0 };
-        let body = scrollable(container(content).padding(padding)).id(Id::new(BODY)).width(Length::Fill).height(Length::Fill);
+        let body = scrollable(container(content).padding(padding)).id(Id::new(BODY)).on_scroll(Message::Scrolled).width(Length::Fill).height(Length::Fill);
         let veil = container(space::vertical()).width(Length::Fill).height(Length::Fill).style(theme::veil(1.0 - t));
-        let body = stack![body, veil].width(Length::Fill).height(Length::Fill);
+        // A transparent layer on top takes the wheel first (a stack gives its top layer events first), so the
+        // page can scroll smoothly instead of iced's fixed jumps. It does not take clicks or hover.
+        let wheel = mouse_area(container(space::vertical()).width(Length::Fill).height(Length::Fill)).on_scroll(Message::Wheel);
+        let body = stack![body, veil, wheel].width(Length::Fill).height(Length::Fill);
         let mut page = column![
             container(self.top_bar(lay.width)).height(if lay.width < Layout::TOP_BAR_ONE_ROW { Length::Shrink } else { Length::Fixed(60.0) }),
             container(space::vertical()).width(Length::Fill).height(1).style(theme::line),
@@ -1255,15 +1299,14 @@ impl App {
             left = left.push(container(text(product).size(theme::ty::SMALL).font(MONO).color(col().muted).wrapping(Wrapping::None)).padding([4, 9]).style(theme::chip));
         }
 
-        let tabs: Vec<Element<'_, Message>> = PAGES
+        let tabs = PAGES
             .iter()
             .map(|(page, name)| {
                 let selected = self.page == *page;
-                let b = button(text(*name).size(theme::ty::BODY).wrapping(Wrapping::None)).padding([7, if narrow { 11 } else { 16 }]).style(theme::nav_glow(self.glow("page", name, selected)));
-                if selected { b } else { b.on_press(Message::Page(*page)) }.into()
+                Seg { label: (*name).to_string(), glow: self.glow("page", name, selected), press: (!selected).then_some(Message::Page(*page)) }
             })
             .collect();
-        let nav = container(row(tabs).spacing(4)).padding(4).style(theme::inset);
+        let nav = container(segmented(tabs, theme::ty::BODY, if narrow { 11.0 } else { 16.0 }, theme::Look::Tab)).padding(4).style(theme::inset);
 
         let fmt = |v: Option<f64>, unit: &str| v.map_or("n/a".to_string(), |v| format!("{v:.0} {unit}"));
         let mut quick = row![
@@ -1468,14 +1511,11 @@ impl App {
                 state = "Battery saver applied";
             }
             let can_saver = self.client.is_some() && !self.busy;
-            let chips: Vec<Element<'_, Message>> = SAVER_LEVELS
+            let chips = SAVER_LEVELS
                 .iter()
                 .map(|l| {
                     let selected = level == *l;
-                    let b = button(text(format!("{l}%")).size(theme::ty::SMALL))
-                        .padding([7, 14])
-                        .style(theme::segment_glow(self.glow("saver", &l.to_string(), selected)));
-                    if can_saver && !selected { b.on_press(Message::SaverSet(saver_on, *l)) } else { b }.into()
+                    Seg { label: format!("{l}%"), glow: self.glow("saver", &l.to_string(), selected), press: (can_saver && !selected).then_some(Message::SaverSet(saver_on, *l)) }
                 })
                 .collect();
             body = body.push(
@@ -1489,7 +1529,7 @@ impl App {
                     ]
                     .spacing(3)
                     .width(Length::Fill),
-                    container(row(chips).spacing(2)).padding(3).style(theme::inset),
+                    container(segmented(chips, theme::ty::SMALL, 14.0, theme::Look::Accent)).padding(3).style(theme::inset),
                     self.switch_widget("battery-saver", saver_on, can_saver, Message::SaverSet(!saver_on, 0)),
                 ]
                 .spacing(14)
@@ -1520,16 +1560,15 @@ impl App {
         }
         let current = self.control(id).map(|c| c.3.as_str()).unwrap_or("");
         let enabled = self.can_act(id);
-        let buttons: Vec<Element<'_, Message>> = options
+        let segs = options
             .iter()
             .map(|(label, value)| {
                 let selected = current == *value;
-                let b = button(text(*label).size(theme::ty::SMALL)).padding([7, 14]).style(theme::segment_glow(self.glow(id, value, selected)));
                 // Pressing the option that is already active would be a no-op.
-                if enabled && !selected { b.on_press(Message::Set(id, value)) } else { b }.into()
+                Seg { label: (*label).to_string(), glow: self.glow(id, value, selected), press: (enabled && !selected).then_some(Message::Set(id, value)) }
             })
             .collect();
-        container(row(buttons).spacing(2)).padding(3).style(theme::inset).into()
+        container(segmented(segs, theme::ty::SMALL, 14.0, theme::Look::Accent)).padding(3).style(theme::inset).into()
     }
 
     /// A titled on/off setting with a switch.
@@ -1593,15 +1632,14 @@ impl App {
 
     /// The Insights page: the charts, or every reading, one switch apart.
     fn insights_page(&self, lay: Layout) -> Element<'_, Message> {
-        let buttons: Vec<Element<'_, Message>> = INSIGHTS_VIEWS
+        let segs = INSIGHTS_VIEWS
             .iter()
             .map(|(label, view)| {
                 let selected = self.insights == *view;
-                let b = button(text(*label).size(theme::ty::SMALL)).padding([7, 16]).style(theme::segment_glow(self.glow("insights", label, selected)));
-                if selected { b } else { b.on_press(Message::InsightsView(*view)) }.into()
+                Seg { label: (*label).to_string(), glow: self.glow("insights", label, selected), press: (!selected).then_some(Message::InsightsView(*view)) }
             })
             .collect();
-        let switch = container(row(buttons).spacing(2)).padding(3).style(theme::inset);
+        let switch = container(segmented(segs, theme::ty::SMALL, 16.0, theme::Look::Accent)).padding(3).style(theme::inset);
         let content = match self.insights {
             InsightsView::Charts => self.metrics_page(lay),
             InsightsView::Readings => self.sensors_page(),
@@ -1659,12 +1697,11 @@ impl App {
         }
         let cards = cards_rows;
 
-        let picker: Vec<Element<'_, Message>> = WINDOWS
+        let picker = WINDOWS
             .iter()
             .map(|(label, secs)| {
                 let selected = self.window == *secs;
-                let b = button(text(*label).size(theme::ty::SMALL)).padding([7, 14]).style(theme::segment_glow(self.glow("window", label, selected)));
-                if selected { b } else { b.on_press(Message::Window(*secs)) }.into()
+                Seg { label: (*label).to_string(), glow: self.glow("window", label, selected), press: (!selected).then_some(Message::Window(*secs)) }
             })
             .collect();
         let history_head = row![
@@ -1674,7 +1711,7 @@ impl App {
             ]
             .spacing(3)
             .width(Length::Fill),
-            container(row(picker).spacing(2)).padding(3).style(theme::inset),
+            container(segmented(picker, theme::ty::SMALL, 14.0, theme::Look::Accent)).padding(3).style(theme::inset),
         ]
         .align_y(Alignment::Center);
 
@@ -2383,6 +2420,77 @@ mod tests {
         let _ = b.update(Message::SetMotion(false));
         let _ = b.update(Message::Page(Page::Controls));
         assert!(b.animating(std::time::Instant::now()));
+    }
+
+    fn tall_page(a: &mut App) {
+        a.smooth.sync(0.0, 2000.0, 800.0);
+    }
+
+    #[test]
+    fn a_wheel_notch_glides_the_page_and_stops_asking_for_frames_when_it_arrives() {
+        use iced::mouse::ScrollDelta;
+        use std::time::{Duration, Instant};
+        let mut a = app();
+        tall_page(&mut a);
+        assert!(!a.animating(Instant::now()), "idle: no frames are requested");
+        let _ = a.update(Message::Wheel(ScrollDelta::Lines { x: 0.0, y: -1.0 }));
+        assert!(a.smooth.active && a.smooth.target > 60.0, "a notch moves further than iced's 60 px and starts a glide");
+        assert!(a.animating(Instant::now()), "frames are requested while it glides");
+        let mut at = Instant::now();
+        for _ in 0..120 {
+            at += Duration::from_millis(16);
+            let _ = a.update(Message::Frame(at));
+            if !a.smooth.active {
+                break;
+            }
+        }
+        assert!(!a.smooth.active && a.smooth.pos == a.smooth.target, "it arrives");
+        assert!(!a.animating(Instant::now()), "and the window goes back to costing nothing");
+    }
+
+    #[test]
+    fn reduced_motion_scrolls_at_once_and_touchpad_pixels_are_not_smoothed() {
+        use iced::mouse::ScrollDelta;
+        let mut a = app();
+        tall_page(&mut a);
+        let _ = a.update(Message::SetMotion(true));
+        let _ = a.update(Message::Wheel(ScrollDelta::Lines { x: 0.0, y: -2.0 }));
+        assert!(!a.smooth.active && a.smooth.pos == a.smooth.target && a.smooth.pos > 0.0, "reduced: there at once");
+        let _ = a.update(Message::SetMotion(false));
+        let before = a.smooth.pos;
+        let _ = a.update(Message::Wheel(ScrollDelta::Pixels { x: 0.0, y: -25.0 }));
+        assert_eq!(a.smooth.pos, before + 25.0, "a touchpad moves the page by exactly its pixels");
+        assert!(!a.smooth.active);
+    }
+
+    #[test]
+    fn dragging_the_scrollbar_is_followed_and_a_short_page_cannot_be_wheeled() {
+        use iced::mouse::ScrollDelta;
+        let mut a = app();
+        a.smooth.sync(300.0, 2000.0, 800.0);
+        assert_eq!((a.smooth.pos, a.smooth.target), (300.0, 300.0), "the real position is adopted while idle");
+        let mut short = app();
+        short.smooth.sync(0.0, 0.0, 800.0);
+        let _ = short.update(Message::Wheel(ScrollDelta::Lines { x: 0.0, y: -3.0 }));
+        assert!(!short.smooth.active);
+    }
+
+    #[test]
+    fn the_sliding_pill_controls_draw_on_every_page_in_both_appearances_and_both_motion_settings() {
+        use super::theme::Appearance;
+        for look in [Appearance::Dark, Appearance::Light] {
+            for reduced in [false, true] {
+                let mut a = app();
+                let _ = a.update(Message::SetAppearance(look));
+                let _ = a.update(Message::SetMotion(reduced));
+                for page in [Page::Overview, Page::Controls, Page::Insights, Page::Shortcuts, Page::Settings] {
+                    let _ = a.update(Message::Page(page));
+                    let _ = a.view_at(super::Layout { width: 740.0 });
+                    let _ = a.view_at(super::Layout { width: 1536.0 });
+                }
+            }
+        }
+        let _ = app().update(Message::SetAppearance(Appearance::Dark));
     }
 
     #[test]

@@ -100,3 +100,10 @@ tertiary); every size is a named step of `theme::ty`.
 - **Screenshots retaken full screen** (1920x1200, the wide two-column layout) on an otherwise empty workspace, with the app's own
   `--screenshot` flag run fullscreen, a throwaway home folder and `--demo clean`. The README was rewritten shorter: tables and
   bullets instead of paragraphs, same facts.
+- **Smoother motion.** Segmented choices and the top-bar tabs now have one pill that slides to the chosen option (its place follows
+  the per-option highlight that was already eased, so no new state), instead of each option fading on its own. Mouse-wheel scrolling
+  was iced's fixed 60 px jump per notch; a transparent layer over the page now takes the wheel and eases the page toward a target
+  (about 110 px a notch, scaled to the window, settling in about a fifth of a second). Touchpad pixel deltas are applied as they
+  come, since the compositor already smooths them. Reduced motion makes both instant. Verified by tests of the scroll model and
+  the pill geometry, and screenshots of the resting states at full, half and stacked widths. Not verified: how it feels under a
+  real wheel; the constants (`smooth::TAU`, the notch size) are in one place to tune.

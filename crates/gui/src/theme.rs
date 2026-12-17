@@ -248,42 +248,53 @@ pub fn tile(_: &Theme) -> container::Style {
     container::Style { background: Some(Background::Color(col().tile)), border: border(Color::TRANSPARENT, 8.0), ..Default::default() }
 }
 
-/// Segmented-control option: amber when selected, quiet otherwise.
 /// Linear blend of two colours (alpha included); `t` is clamped to 0..=1.
 pub fn mix(a: Color, b: Color, t: f32) -> Color {
     let t = t.clamp(0.0, 1.0);
     Color { r: a.r + (b.r - a.r) * t, g: a.g + (b.g - a.g) * t, b: a.b + (b.b - a.b) * t, a: a.a + (b.a - a.a) * t }
 }
 
-/// A segmented-control option. `t` is how selected it is, 0..=1, so the amber highlight can fade.
-pub fn segment_glow(t: f32) -> impl Fn(&Theme, button::Status) -> button::Style {
-    move |_, status| {
-        let clear = Color { a: 0.0, ..col().amber };
-        let (idle_bg, idle_fg) = match status {
-            button::Status::Hovered | button::Status::Pressed => (col().hover, col().text),
-            button::Status::Disabled => (clear, col().faint),
-            button::Status::Active => (clear, col().text),
-        };
-        button::Style {
-            background: Some(Background::Color(mix(idle_bg, col().amber, t))),
-            text_color: mix(idle_fg, col().on_amber, t),
-            border: Border { radius: 7.0.into(), ..Default::default() },
-            ..Default::default()
+/// Which look a sliding-pill control has.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Look {
+    /// An amber pill with dark text (settings choices and view switches).
+    Accent,
+    /// A quiet raised pill (the top-bar tabs).
+    Tab,
+}
+
+/// The pill that slides behind the options. `alpha` fades it out when nothing is chosen.
+pub fn pill(look: Look, alpha: f32) -> impl Fn(&Theme) -> container::Style {
+    move |_| {
+        let c = col();
+        match look {
+            Look::Accent => container::Style {
+                background: Some(Background::Color(Color { a: alpha, ..c.amber })),
+                border: Border { radius: 7.0.into(), ..Default::default() },
+                ..Default::default()
+            },
+            Look::Tab => container::Style {
+                background: Some(Background::Color(Color { a: alpha, ..c.hover })),
+                border: Border { color: Color { a: alpha, ..c.inset_border }, width: 1.0, radius: 8.0.into() },
+                ..Default::default()
+            },
         }
     }
 }
 
-/// A top-bar tab. `t` is how selected it is, 0..=1.
-pub fn nav_glow(t: f32) -> impl Fn(&Theme, button::Status) -> button::Style {
+/// One option's button. It has no fill of its own (the pill is behind it); `t` is how selected it is, 0..=1,
+/// so the text colour eases along with the pill.
+pub fn pill_option(look: Look, t: f32) -> impl Fn(&Theme, button::Status) -> button::Style {
     move |_, status| {
+        let c = col();
         let hovered = matches!(status, button::Status::Hovered | button::Status::Pressed);
-        let idle_bg = if hovered { Color { a: 0.5, ..col().hover } } else { Color { a: 0.0, ..col().hover } };
-        button::Style {
-            background: Some(Background::Color(mix(idle_bg, col().hover, t))),
-            text_color: mix(col().muted, col().text, t),
-            border: Border { color: mix(Color { a: 0.0, ..col().inset_border }, col().inset_border, t), width: 1.0, radius: 8.0.into() },
-            ..Default::default()
-        }
+        let (idle, selected, radius) = match look {
+            Look::Accent => (if matches!(status, button::Status::Disabled) { c.faint } else { c.text }, c.on_amber, 7.0),
+            Look::Tab => (c.muted, c.text, 8.0),
+        };
+        let shown = if matches!(look, Look::Accent) && hovered { c.text } else { idle };
+        let fill = if hovered { Some(Background::Color(Color { a: 0.5 * (1.0 - t), ..c.hover })) } else { None };
+        button::Style { background: fill, text_color: mix(shown, selected, t), border: Border { radius: radius.into(), ..Default::default() }, ..Default::default() }
     }
 }
 

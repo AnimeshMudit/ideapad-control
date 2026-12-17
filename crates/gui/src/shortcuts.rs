@@ -5,6 +5,7 @@
 //! applied to the running session straight away.
 
 use super::{blocking, divider, panel, App, Message};
+use crate::pill::{segmented, Seg};
 use crate::theme::{self, MONO, col};
 use iced::keyboard::{key::Named, Key, Modifiers};
 use iced::widget::{button, column, container, row, text, text_input, Id};
@@ -450,15 +451,14 @@ impl App {
     // ------------------------------------------------------------------ view
 
     pub fn shortcuts_page(&self) -> Element<'_, Message> {
-        let buttons: Vec<Element<'_, Message>> = [("My shortcuts", KbView::Mine), ("All shortcuts", KbView::All)]
+        let segs = [("My shortcuts", KbView::Mine), ("All shortcuts", KbView::All)]
             .iter()
             .map(|(label, view)| {
                 let selected = self.kb.view == *view;
-                let b = button(text(*label).size(theme::ty::SMALL)).padding([7, 16]).style(theme::segment_glow(self.glow("kbview", label, selected)));
-                if selected { b } else { b.on_press(Message::KbView(*view)) }.into()
+                Seg { label: (*label).to_string(), glow: self.glow("kbview", label, selected), press: (!selected).then_some(Message::KbView(*view)) }
             })
             .collect();
-        let switch = container(row(buttons).spacing(2)).padding(3).style(theme::inset);
+        let switch = container(segmented(segs, theme::ty::SMALL, 16.0, theme::Look::Accent)).padding(3).style(theme::inset);
         let title = row![
             column![
                 text("Shortcuts").size(theme::ty::TITLE),
