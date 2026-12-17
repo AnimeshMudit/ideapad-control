@@ -126,7 +126,6 @@ const LEFT: f32 = 46.0;
 const BOTTOM: f32 = 20.0;
 const TOP: f32 = 6.0;
 const RIGHT: f32 = 10.0;
-const MUTED: Color = crate::theme::MUTED;
 
 impl<'a, Message> canvas::Program<Message> for Chart<'a> {
     type State = ();
@@ -162,7 +161,7 @@ impl Chart<'_> {
             frame.fill_text(Text {
                 content: s,
                 position: Point::new(x, y),
-                color: MUTED,
+                color: crate::theme::col().muted,
                 size: Pixels(11.0),
                 align_x: align.into(),
                 align_y: iced::alignment::Vertical::Center,
@@ -176,7 +175,7 @@ impl Chart<'_> {
             let y = py(v);
             frame.stroke(
                 &Path::line(Point::new(LEFT, y), Point::new(LEFT + w, y)),
-                Stroke::default().with_color(Color { a: 0.10, ..Color::WHITE }).with_width(1.0),
+                Stroke::default().with_color(crate::theme::col().grid).with_width(1.0),
             );
             let text = if span_y >= 10.0 { format!("{v:.0}") } else { format!("{v:.1}") };
             label(frame, text, LEFT - 6.0, y, iced::alignment::Horizontal::Right);
@@ -220,7 +219,7 @@ impl<Message> canvas::Program<Message> for Bolt {
     fn draw(&self, _: &(), renderer: &Renderer, _: &Theme, bounds: Rectangle, _: mouse::Cursor) -> Vec<Geometry> {
         let mut frame = Frame::new(renderer, bounds.size());
         let (w, h) = (bounds.width, bounds.height);
-        frame.fill(&Path::rounded_rectangle(Point::ORIGIN, bounds.size(), 9.0.into()), crate::theme::AMBER);
+        frame.fill(&Path::rounded_rectangle(Point::ORIGIN, bounds.size(), 9.0.into()), crate::theme::DARK.amber);
         let p = |x: f32, y: f32| Point::new(x * w, y * h);
         let bolt = Path::new(|b| {
             b.move_to(p(0.56, 0.16));
@@ -231,7 +230,7 @@ impl<Message> canvas::Program<Message> for Bolt {
             b.line_to(p(0.53, 0.44));
             b.close();
         });
-        frame.fill(&bolt, crate::theme::ON_AMBER);
+        frame.fill(&bolt, crate::theme::DARK.on_amber);
         vec![frame.into_geometry()]
     }
 }

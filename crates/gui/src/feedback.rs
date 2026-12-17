@@ -4,7 +4,7 @@
 //! sentence into a toast that is easy to see, says whether it worked, goes away by itself, and, for a
 //! control that changed, offers to put the old value back.
 
-use crate::theme::{self, AMBER, GREEN, MUTED, RED, TEXT};
+use crate::theme::{self, col};
 use crate::{App, Message};
 use iced::widget::{button, column, container, row, space, stack, text};
 use iced::{Alignment, Element, Length};
@@ -168,21 +168,21 @@ impl App {
 
 fn toast_card(t: &Toast) -> Element<'_, Message> {
     let accent = match t.kind {
-        Kind::Pending => AMBER,
-        Kind::Done => GREEN,
-        Kind::Failed => RED,
+        Kind::Pending => col().amber,
+        Kind::Done => col().green,
+        Kind::Failed => col().red,
     };
     let mark = match t.kind {
         Kind::Pending => "…",
         Kind::Done => "✓",
         Kind::Failed => "!",
     };
-    let mut r = row![text(mark).size(theme::ty::BODY).color(accent), text(t.text.clone()).size(theme::ty::SMALL).color(TEXT).width(Length::Fill)].spacing(10).align_y(Alignment::Center);
+    let mut r = row![text(mark).size(theme::ty::BODY).color(accent), text(t.text.clone()).size(theme::ty::SMALL).color(col().text).width(Length::Fill)].spacing(10).align_y(Alignment::Center);
     if t.undo.is_some() {
         r = r.push(button(text("Undo").size(theme::ty::SMALL)).padding([5, 12]).style(theme::chip_button(false)).on_press(Message::Undo(t.id)));
     }
     if t.kind != Kind::Pending {
-        r = r.push(button(text("✕").size(theme::ty::SMALL).color(MUTED)).padding([4, 8]).style(theme::ghost).on_press(Message::ToastDismiss(t.id)));
+        r = r.push(button(text("✕").size(theme::ty::SMALL).color(col().muted)).padding([4, 8]).style(theme::ghost).on_press(Message::ToastDismiss(t.id)));
     }
     container(r).padding([10, 14]).width(Length::Fill).style(theme::toast(accent)).into()
 }
@@ -191,7 +191,7 @@ fn confirm_layer(c: &Confirm) -> Element<'_, Message> {
     let card = container(
         column![
             text(c.title.clone()).size(theme::ty::HEADING),
-            text(c.body.clone()).size(theme::ty::BODY).color(MUTED),
+            text(c.body.clone()).size(theme::ty::BODY).color(col().muted),
             row![
                 space::horizontal(),
                 button(text("Cancel").size(theme::ty::SMALL)).padding([8, 16]).style(theme::ghost).on_press(Message::ConfirmNo),

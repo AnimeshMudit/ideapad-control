@@ -35,6 +35,8 @@ pub struct Saved {
     pub tips_done: bool,
     /// Pages and buttons change instantly instead of fading.
     pub motion_reduced: bool,
+    /// Dark (the default) or light colours.
+    pub appearance: crate::theme::Appearance,
     /// `None`: nothing was ever saved, so the defaults apply. `Some(empty)`: you cleared them.
     pub pins: Option<Vec<String>>,
 }
@@ -65,6 +67,7 @@ pub fn parse(text: &str) -> Saved {
             Some(("pins", "saved")) => pins_saved = true,
             Some(("tips", "done")) => s.tips_done = true,
             Some(("motion", "reduced")) => s.motion_reduced = true,
+            Some(("theme", v)) => s.appearance = crate::theme::Appearance::from_name(v).unwrap_or_default(),
             Some(("pin", v)) if !v.is_empty() && !v.chars().any(char::is_control) && v.chars().count() <= 120 && !pins.iter().any(|p| p == v) && pins.len() < 100 => pins.push(v.to_string()),
             _ => {}
         }
@@ -82,6 +85,9 @@ pub fn render(s: &Saved) -> String {
     }
     if s.motion_reduced {
         out.push_str("motion=reduced\n");
+    }
+    if s.appearance != crate::theme::Appearance::Dark {
+        out.push_str(&format!("theme={}\n", s.appearance.name()));
     }
     for p in s.pins.iter().flatten().filter(|p| !p.chars().any(char::is_control)) {
         out.push_str(&format!("pin={p}\n"));
@@ -115,11 +121,13 @@ mod tests {
     #[test]
     fn what_is_saved_is_what_comes_back() {
         let pins = vec!["BAT0 charge".to_string(), "cpu0 frequency".to_string()];
-        let saved = Saved { page: Some("insights".into()), view: Some("readings".into()), tips_done: true, motion_reduced: true, pins: Some(pins) };
+        let saved = Saved { page: Some("insights".into()), view: Some("readings".into()), tips_done: true, motion_reduced: true, appearance: crate::theme::Appearance::Light, pins: Some(pins) };
         assert_eq!(parse(&render(&saved)), saved);
         let plain = Saved { page: Some("controls".into()), view: Some("charts".into()), pins: Some(vec![]), ..Default::default() };
         let back = parse(&render(&plain));
         assert!(!back.tips_done && !back.motion_reduced, "tips stay on and motion stays full until chosen otherwise");
+        assert_eq!(back.appearance, crate::theme::Appearance::Dark, "dark until chosen otherwise");
+        assert_eq!(parse("theme=sepia\n").appearance, crate::theme::Appearance::Dark, "an unknown theme is ignored");
     }
 
     #[test]
@@ -157,7 +165,7 @@ mod tests {
         let d = scratch("save");
         let p = path(&d);
         save(&p, &Saved { page: Some("controls".into()), view: Some("charts".into()), pins: Some(vec!["a".to_string()]), ..Default::default() }).unwrap();
-        let second = Saved { page: Some("insights".into()), view: Some("readings".into()), tips_done: true, motion_reduced: false, pins: Some(vec![]) };
+        let second = Saved { page: Some("insights".into()), view: Some("readings".into()), tips_done: true, motion_reduced: false, appearance: crate::theme::Appearance::Light, pins: Some(vec![]) };
         save(&p, &second).unwrap();
         assert_eq!(load(&p), second);
         assert!(!p.with_extension("tmp").exists());

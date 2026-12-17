@@ -38,9 +38,13 @@ tiled next to another one (about 740 px; the layout adapts from about 500 px up)
 
 ![Shortcuts page](docs/screenshots/shortcuts.png)
 
-**Settings**: health checks, reduced motion, the window's keys, a glossary, and details of this laptop.
+**Settings**: health checks, dark or light appearance, reduced motion, the window's keys, a glossary, and details of this laptop.
 
 ![Settings page](docs/screenshots/settings.png)
+
+**Light appearance**: the same window with Settings, Appearance, set to Light.
+
+![Overview page in the light appearance](docs/screenshots/overview-light.png)
 
 ## What it does
 
@@ -322,17 +326,21 @@ about, the window's keys, what it remembers, and the details of this laptop).
   clipboard.
 - **Keys:** `Ctrl+1` to `Ctrl+5` switch pages, `/` jumps to the filter box on the Sensors and
   Shortcuts pages, `Esc` closes whatever is open (a question, an editor, the checks, the cards).
-- **Remembered between runs:** the page you were on and the readings you pinned
+- **Remembered between runs:** the page you were on, the readings you pinned, and your appearance and motion choices
   (`~/.config/ideapad-control/gui`).
 - **Plain language:** a small **?** next to a setting explains it in a sentence or two (hover it);
   **Settings** lists the same explanations as a glossary for anyone who cannot hover. Error messages
   say what to do ("You did not authorize the change, or the authorization window was closed"),
   not what the program saw. The first time you open the window a short card on the Overview points
   out the useful things; "Got it" hides it for good (Settings, Forget, brings it back).
+- **Appearance:** dark (the default) or light, chosen in Settings and remembered. Both keep body text at
+  4.5:1 contrast or better on every surface (a test checks it); the light one uses a deeper amber because the
+  bright amber is too pale to read as text on white. It does not follow the system setting.
 - **Motion:** pages and buttons fade and slide a little; Settings has a Reduced option that makes
   them change at once. Nothing animates while nothing is changing.
 - **Icon:** the app has its own icon (`packaging/ideapad-control.svg`, the same bolt as the logo in the
-  window), installed with the app and matched to its window by the application id.
+  window), installed under `/usr/share/icons/hicolor` (launchers ignore icons under `/usr/local` unless that theme folder has
+  an `index.theme`) and matched to its window by the application id.
 - **Narrow windows:** the layout adapts, down to about 500 px wide, because tiled windows are often
   half a screen.
 

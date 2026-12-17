@@ -3,7 +3,7 @@
 //! Everything here is a summary or a shortcut to something on another page; the controls themselves
 //! stay on the Controls page, so there is one place to change each setting.
 
-use crate::theme::{self, AMBER, FAINT, GREEN, MUTED, PEACH, RED, TEXT};
+use crate::theme::{self, col};
 use crate::{panel, stat_tile, App, Layout, Message, Page};
 use iced::widget::{button, column, container, row, space, text};
 use iced::{Alignment, Element, Length};
@@ -104,7 +104,7 @@ impl App {
         let profile = self.control("profile").filter(|c| c.4).map(|c| c.3.clone()).unwrap_or_default();
         let source = if self.discharging() { "on battery" } else { "plugged in" };
         let subtitle = if profile.is_empty() { format!("{product} · {source}") } else { format!("{product} · {} profile · {source}", profile_name(&profile).to_lowercase()) };
-        let title = column![text("Overview").size(theme::ty::TITLE), text(subtitle).size(theme::ty::SMALL).color(MUTED)].spacing(4);
+        let title = column![text("Overview").size(theme::ty::TITLE), text(subtitle).size(theme::ty::SMALL).color(col().muted)].spacing(4);
 
         let mut main = column![].spacing(16);
         if !self.tips_done {
@@ -127,7 +127,7 @@ impl App {
     /// A few lines for someone seeing the window for the first time. Dismissed once, remembered.
     fn overview_tips(&self) -> Element<'_, Message> {
         let tip = |what: &'static str| -> Element<'_, Message> {
-            row![text("•").size(theme::ty::SMALL).color(AMBER).width(Length::Fixed(12.0)), text(what).size(theme::ty::SMALL).color(TEXT).width(Length::Fill)].spacing(6).into()
+            row![text("•").size(theme::ty::SMALL).color(col().amber).width(Length::Fixed(12.0)), text(what).size(theme::ty::SMALL).color(col().text).width(Length::Fill)].spacing(6).into()
         };
         let got_it = button(text("Got it").size(theme::ty::SMALL)).padding([6, 14]).style(theme::chip_button(true)).on_press(Message::DismissTips);
         panel(
@@ -151,21 +151,21 @@ impl App {
         let status = self.text_of(&roles.battery_label("status")).to_lowercase();
         let draw = self.float(&roles.battery_label("power draw")).map(|w| format!(" · {w:.1} W")).unwrap_or_default();
         let left = self.time_left().map(|t| format!(" · about {t} left")).unwrap_or_default();
-        let history = button(text("View history").size(theme::ty::SMALL).color(AMBER)).padding([3, 6]).style(theme::ghost).on_press(Message::OpenCharts);
+        let history = button(text("View history").size(theme::ty::SMALL).color(col().amber)).padding([3, 6]).style(theme::ghost).on_press(Message::OpenCharts);
         let big = row![
-            text(charge).size(theme::ty::TITLE + 12.0).font(theme::MONO).color(GREEN),
-            column![text("Battery").size(theme::ty::LABEL).color(TEXT), text(format!("{status}{draw}{left}")).size(theme::ty::SMALL).color(MUTED)].spacing(3),
+            text(charge).size(theme::ty::TITLE + 12.0).font(theme::MONO).color(col().green),
+            column![text("Battery").size(theme::ty::LABEL).color(col().text), text(format!("{status}{draw}{left}")).size(theme::ty::SMALL).color(col().muted)].spacing(3),
         ]
         .spacing(16)
         .align_y(Alignment::Center);
         let temps: Element<'_, Message> = {
-            let tiles = vec![stat_tile("CPU temp", fmt(self.float(roles.cpu_temp_label()), "°C"), TEXT), stat_tile("GPU temp", fmt(self.float(roles.gpu_temp_label()), "°C"), TEXT)];
+            let tiles = vec![stat_tile("CPU temp", fmt(self.float(roles.cpu_temp_label()), "°C"), col().text), stat_tile("GPU temp", fmt(self.float(roles.gpu_temp_label()), "°C"), col().text)];
             if lay.main_inner() < 420.0 { column(tiles).spacing(10).into() } else { row(tiles).spacing(10).into() }
         };
         let mut card = column![row![text("Right now").size(theme::ty::HEADING), space::horizontal(), history].align_y(Alignment::Center), big, temps].spacing(14);
         // When all is well, say so in one line here; a card of its own appears only when there is something to report.
         if attention(&self.facts()).is_empty() {
-            card = card.push(text("✓ Nothing needs attention").size(theme::ty::SMALL).color(GREEN));
+            card = card.push(text("✓ Nothing needs attention").size(theme::ty::SMALL).color(col().green));
         }
         panel(card)
     }
@@ -184,10 +184,10 @@ impl App {
         let mut body = column![text("Needs attention").size(theme::ty::HEADING)].spacing(10);
         for n in notes {
             let (mark, color) = match n.level {
-                Level::Warn => ("!", RED),
-                Level::Info => ("i", PEACH),
+                Level::Warn => ("!", col().red),
+                Level::Info => ("i", col().peach),
             };
-            body = body.push(row![text(mark).size(theme::ty::SMALL).color(color).width(Length::Fixed(14.0)), text(n.text).size(theme::ty::SMALL).color(TEXT).width(Length::Fill)].spacing(8));
+            body = body.push(row![text(mark).size(theme::ty::SMALL).color(color).width(Length::Fixed(14.0)), text(n.text).size(theme::ty::SMALL).color(col().text).width(Length::Fill)].spacing(8));
         }
         Some(panel(body))
     }
@@ -195,11 +195,11 @@ impl App {
     /// Whether auto power mode and the battery saver are on, with a way to the page where they change.
     fn overview_automation(&self) -> Element<'_, Message> {
         let line = |name: &'static str, topic: &'static str, state: String, on: bool| -> Element<'_, Message> {
-            let mut label = row![text(name).size(theme::ty::SMALL).color(MUTED)].spacing(6).align_y(Alignment::Center);
+            let mut label = row![text(name).size(theme::ty::SMALL).color(col().muted)].spacing(6).align_y(Alignment::Center);
             if let Some(i) = crate::help::icon(topic) {
                 label = label.push(i);
             }
-            row![label.width(Length::Fill), text(state).size(theme::ty::SMALL).color(if on { GREEN } else { FAINT })].align_y(Alignment::Center).into()
+            row![label.width(Length::Fill), text(state).size(theme::ty::SMALL).color(if on { col().green } else { col().faint })].align_y(Alignment::Center).into()
         };
         let auto = match self.auto {
             Some((true, plugged, active)) => (if active { "on, maximum applied".to_string() } else if plugged { "on".to_string() } else { "on, waiting for the charger".to_string() }, true),
@@ -215,7 +215,7 @@ impl App {
         panel(
             column![
                 text("Automatic modes").size(theme::ty::HEADING),
-                text("Maximum performance while plugged in, and a gentler profile when the battery runs low.").size(theme::ty::SMALL).color(MUTED),
+                text("Maximum performance while plugged in, and a gentler profile when the battery runs low.").size(theme::ty::SMALL).color(col().muted),
                 line("Auto power mode", "auto-power", auto.0, auto.1),
                 line("Battery saver", "battery-saver", saver.0, saver.1),
                 container(change).padding([4, 0]),

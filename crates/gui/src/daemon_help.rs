@@ -4,7 +4,7 @@
 //! saver and the history all quietly stopped. Now a banner says so under the top bar, can find out why
 //! (the same checks as `ideapad-control doctor`), and puts the usual fix on the clipboard.
 
-use crate::theme::{self, AMBER, GREEN, MUTED, RED, TEXT};
+use crate::theme::{self, col};
 use crate::{blocking, App, Message};
 use iced::widget::{button, column, container, row, scrollable, space, text};
 use iced::{clipboard, Alignment, Element, Length, Task};
@@ -41,10 +41,10 @@ impl App {
         let copy = button(text("Copy the start command").size(theme::ty::SMALL)).padding([7, 14]).style(theme::ghost).on_press(Message::CopyFix);
         let mut body = column![
             row![
-                text("!").size(theme::ty::HEADING).color(AMBER),
+                text("!").size(theme::ty::HEADING).color(col().amber),
                 column![
-                    text("The background service is not running").size(theme::ty::LABEL).color(TEXT),
-                    text("Auto power mode, the battery saver and the history are off, and changes made here will not be applied until it is back.").size(theme::ty::SMALL).color(MUTED),
+                    text("The background service is not running").size(theme::ty::LABEL).color(col().text),
+                    text("Auto power mode, the battery saver and the history are off, and changes made here will not be applied until it is back.").size(theme::ty::SMALL).color(col().muted),
                 ]
                 .spacing(3)
                 .width(Length::Fill),
@@ -92,20 +92,20 @@ pub fn checks_list(checks: &[Check]) -> Element<'_, Message> {
     let mut rows = column![].spacing(8);
     for c in checks {
         let (mark, color) = match c.level {
-            Level::Ok => ("✓", GREEN),
-            Level::Warn => ("!", AMBER),
-            Level::Fail => ("✗", RED),
+            Level::Ok => ("✓", col().green),
+            Level::Warn => ("!", col().amber),
+            Level::Fail => ("✗", col().red),
         };
-        let mut words = column![text(format!("{}: {}", c.title, c.detail)).size(theme::ty::SMALL).color(TEXT)].spacing(2);
+        let mut words = column![text(format!("{}: {}", c.title, c.detail)).size(theme::ty::SMALL).color(col().text)].spacing(2);
         if let Some(fix) = &c.fix {
-            words = words.push(text(format!("What to do: {fix}")).size(theme::ty::SMALL).color(MUTED));
+            words = words.push(text(format!("What to do: {fix}")).size(theme::ty::SMALL).color(col().muted));
         }
         rows = rows.push(row![text(mark).size(theme::ty::SMALL).color(color).width(Length::Fixed(16.0)), words.width(Length::Fill)].spacing(8));
     }
     let failing = checks.iter().filter(|c| c.level == Level::Fail).count();
     let summary = if failing == 0 { "No failures found; the service may just be starting.".to_string() } else { format!("{failing} thing(s) to fix:") };
     column![
-        row![text(summary).size(theme::ty::SMALL).color(MUTED).width(Length::Fill), button(text("Close").size(theme::ty::SMALL)).padding([4, 10]).style(theme::ghost).on_press(Message::DiagClose), space::horizontal().width(0)]
+        row![text(summary).size(theme::ty::SMALL).color(col().muted).width(Length::Fill), button(text("Close").size(theme::ty::SMALL)).padding([4, 10]).style(theme::ghost).on_press(Message::DiagClose), space::horizontal().width(0)]
             .align_y(Alignment::Center),
         container(scrollable(rows).width(Length::Fill)).max_height(240),
     ]

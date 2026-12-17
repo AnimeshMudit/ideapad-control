@@ -79,6 +79,15 @@ tertiary); every size is a named step of `theme::ty`.
   to read it from, so the choice lives in the app.
 - README screenshots replaced with the five current pages, captured with the app's own flag and a throwaway home
   folder (no local paths or personal shortcuts), at the half-screen tile width.
-- **Not done, on purpose: a light theme.** Every colour in the window is a constant used directly by hundreds of
-  widgets, so a second palette is a rewrite of the styling layer, not a setting. It would only matter to someone running
-  the window on a light desktop; the first-class use here is a dark tiling session. Worth doing if people ask for it.
+
+## Phase 6 result
+- The icon was missing from launchers such as Caelestia's: `packaging/install.sh` put it under `/usr/local/share/icons/hicolor`,
+  which has no `index.theme`, so Qt-based launchers skipped it. It now installs to `/usr/share/icons/hicolor`, the old copy is
+  removed on install and uninstall, and the icon cache is refreshed.
+- **A light theme, after all.** Phase 5 skipped it as too much work for too little use; that was the wrong call for the person
+  using the app. Colours are now two palettes (`theme::DARK`, `theme::LIGHT`) read through `theme::col()`, and Settings has an
+  **Appearance** choice (Dark | Light), remembered as `theme=light` in `~/.config/ideapad-control/gui`. The light palette is warm
+  paper with a deeper amber, since the bright amber is about 2:1 on white.
+- Verified by tests (the palettes are checked for 4.5:1 text contrast on the page, card, inset, hover and tile surfaces, for the
+  accent colours as text, and for button text on amber, and the choice is shown to persist) and by in-app screenshots of all five
+  pages in light. Not done: following the system's light/dark preference (there is no single place to read it on a tiling desktop).

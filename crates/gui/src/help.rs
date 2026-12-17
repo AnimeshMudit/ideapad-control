@@ -4,7 +4,7 @@
 //! can never disagree. Each entry says what the thing *is* and what it does for you, without
 //! assuming you know what a governor or a sysfs file is.
 
-use crate::theme::{self, AMBER, MUTED, TEXT};
+use crate::theme::{self, col};
 use crate::Message;
 use iced::widget::{container, text, tooltip};
 use iced::{Alignment, Element, Length};
@@ -126,9 +126,9 @@ pub fn term(id: &str) -> Option<&'static Term> {
 /// A small round "?" that explains `id` when hovered. Nothing if there is no such term.
 pub fn icon<'a>(id: &str) -> Option<Element<'a, Message>> {
     let t = term(id)?;
-    let mark = container(text("?").size(theme::ty::CAPTION).color(MUTED)).width(Length::Fixed(18.0)).height(Length::Fixed(18.0)).center_x(Length::Fixed(18.0)).center_y(Length::Fixed(18.0)).style(theme::help_mark);
+    let mark = container(text("?").size(theme::ty::CAPTION).color(col().muted)).width(Length::Fixed(18.0)).height(Length::Fixed(18.0)).center_x(Length::Fixed(18.0)).center_y(Length::Fixed(18.0)).style(theme::help_mark);
     let body = container(
-        iced::widget::column![text(t.name).size(theme::ty::SMALL).color(AMBER), text(t.plain).size(theme::ty::SMALL).color(TEXT)].spacing(4).max_width(320).align_x(Alignment::Start),
+        iced::widget::column![text(t.name).size(theme::ty::SMALL).color(col().amber), text(t.plain).size(theme::ty::SMALL).color(col().text)].spacing(4).max_width(320).align_x(Alignment::Start),
     )
     .padding([10, 12])
     .style(theme::tip);
