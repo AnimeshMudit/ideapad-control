@@ -53,17 +53,15 @@ fn main() -> iced::Result {
     let args: Vec<String> = std::env::args().collect();
     let session = args.iter().any(|a| a == "--session-bus");
     let value_of = |flag: &str| args.iter().position(|a| a == flag).and_then(|i| args.get(i + 1)).cloned();
-    let page_named = |name: &str| match name {
-        "metrics" => Some(Page::Metrics),
-        "sensors" => Some(Page::Sensors),
-        "laptop" => Some(Page::Laptop),
-        "shortcuts" => Some(Page::Shortcuts),
-        "controls" => Some(Page::Controls),
-        _ => None,
-    };
     // An explicit --page wins; otherwise the page you were last on (not for developer screenshots).
-    let remembered = if value_of("--screenshot").is_none() { ui_state::default_path().map(|p| ui_state::load(&p)).and_then(|s| s.page) } else { None };
-    let page = value_of("--page").as_deref().and_then(page_named).or_else(|| remembered.as_deref().and_then(page_named)).unwrap_or(Page::Controls);
+    // Old names (metrics, sensors, laptop) still work and mean the page they were merged into.
+    let remembered = if value_of("--screenshot").is_none() { ui_state::default_path().map(|p| ui_state::load(&p)) } else { None };
+    let named = value_of("--page").as_deref().and_then(ui_state::canonical);
+    let (page, view_name) = match named {
+        Some((p, v)) => (page_by_name(p), v.map(str::to_string)),
+        None => (remembered.as_ref().and_then(|s| s.page.as_deref()).map_or(Page::Overview, page_by_name), None),
+    };
+    let insights = view_name.as_deref().or(remembered.as_ref().and_then(|s| s.view.as_deref())).map_or(InsightsView::Charts, view_by_name);
     let window = value_of("--window").and_then(|v| v.parse::<u64>().ok()).filter(|s| WINDOWS.iter().any(|w| w.1 == *s)).unwrap_or(3600);
     let shot = value_of("--screenshot").map(PathBuf::from);
     // Developer option: draw everything at this scale, which narrows (above 1) or widens (below 1)
@@ -76,7 +74,8 @@ fn main() -> iced::Result {
 
     iced::application(
         move || {
-            let (app, task) = App::new(session, page, window, shot.clone());
+            let (mut app, task) = App::new(session, page, window, shot.clone());
+            app.insights = insights;
             (app.with_demo(demo.as_deref()), task)
         },
         App::update,
@@ -92,15 +91,41 @@ fn main() -> iced::Result {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Page {
+    /// The home page: how the laptop is doing and the things you do most.
+    Overview,
     Controls,
-    Metrics,
-    Sensors,
+    /// Charts and every sensor reading.
+    Insights,
     Shortcuts,
-    Laptop,
+    /// This laptop, the health checks, keys and about.
+    Settings,
 }
 
+/// The two halves of the Insights page.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum InsightsView {
+    Charts,
+    Readings,
+}
+
+fn page_by_name(name: &str) -> Page {
+    match name {
+        "controls" => Page::Controls,
+        "insights" => Page::Insights,
+        "shortcuts" => Page::Shortcuts,
+        "settings" => Page::Settings,
+        _ => Page::Overview,
+    }
+}
+
+fn view_by_name(name: &str) -> InsightsView {
+    if name == "readings" { InsightsView::Readings } else { InsightsView::Charts }
+}
+
+const INSIGHTS_VIEWS: [(&str, InsightsView); 2] = [("Charts", InsightsView::Charts), ("All readings", InsightsView::Readings)];
+
 const PAGES: [(Page, &str); 5] =
-    [(Page::Controls, "Controls"), (Page::Metrics, "Metrics"), (Page::Sensors, "Sensors"), (Page::Shortcuts, "Shortcuts"), (Page::Laptop, "This laptop")];
+    [(Page::Overview, "Overview"), (Page::Controls, "Controls"), (Page::Insights, "Insights"), (Page::Shortcuts, "Shortcuts"), (Page::Settings, "Settings")];
 
 /// How much room a page has (logical pixels) and the layout choices that follow from it.
 ///
@@ -205,6 +230,10 @@ enum Message {
     PresetSaved(Result<String, String>),
     PresetDelete(String),
     PresetDeleted(Result<String, String>),
+    /// Show the Insights page, on the charts.
+    OpenCharts,
+    /// Switch between the charts and the readings on the Insights page.
+    InsightsView(InsightsView),
     /// Put a control back to what it was (the Undo on a toast).
     Undo(u64),
     ToastDismiss(u64),
@@ -324,6 +353,8 @@ struct App {
     diag_busy: bool,
     /// Where the page and pins are remembered (none in tests and developer screenshots).
     state_path: Option<PathBuf>,
+    /// Which half of the Insights page is showing.
+    insights: InsightsView,
 }
 
 fn unix_now() -> f64 {
@@ -343,7 +374,7 @@ impl App {
     /// Write the page and pins to disk (best effort; nothing happens without a state path).
     fn remember(&self) {
         if let Some(path) = &self.state_path {
-            let _ = ui_state::save(path, ui_state::PAGE_NAMES[self.page as usize], &self.pins);
+            let _ = ui_state::save(path, ui_state::PAGE_NAMES[self.page as usize], ui_state::VIEW_NAMES[self.insights as usize], &self.pins);
         }
     }
 
@@ -433,6 +464,7 @@ impl App {
             diag: None,
             diag_busy: false,
             state_path: None,
+            insights: InsightsView::Charts,
         };
         // Remember the page and pins between runs (not in tests or developer screenshots).
         #[cfg(not(test))]
@@ -608,12 +640,21 @@ impl App {
                         Task::none()
                     }
                     Some(hotkeys::Hot::Search) => match self.page {
-                        Page::Sensors => operation::focus(Id::new("sensor-filter")),
+                        Page::Insights if self.insights == InsightsView::Readings => operation::focus(Id::new("sensor-filter")),
                         Page::Shortcuts => operation::focus(Id::new("shortcut-filter")),
                         _ => Task::none(),
                     },
                     None => Task::none(),
                 }
+            }
+            Message::OpenCharts => {
+                self.insights = InsightsView::Charts;
+                self.update_inner(Message::Page(Page::Insights))
+            }
+            Message::InsightsView(v) => {
+                self.insights = v;
+                self.remember();
+                Task::none()
             }
             Message::Diagnose | Message::Diagnosed(_) | Message::DiagClose | Message::CopyFix => self.diag_update(message),
             Message::Connected(c) => {
@@ -960,6 +1001,9 @@ impl App {
             let selected = self.window == secs;
             self.aim("window", label, selected, at);
         }
+        for (label, view) in INSIGHTS_VIEWS {
+            self.aim("insights", label, self.insights == view, at);
+        }
         let rows: Vec<(String, Vec<String>, String)> = self.controls.iter().map(|c| (c.0.clone(), c.2.clone(), c.3.clone())).collect();
         for (id, allowed, current) in rows {
             if allowed.len() == 2 && allowed.iter().any(|v| v == "on") {
@@ -1061,11 +1105,11 @@ impl App {
 
     fn view_at(&self, lay: Layout) -> Element<'_, Message> {
         let content: Element<'_, Message> = match self.page {
+            Page::Overview => self.controls_page(lay),
             Page::Controls => self.controls_page(lay),
-            Page::Metrics => self.metrics_page(lay),
-            Page::Sensors => self.sensors_page(),
+            Page::Insights => self.insights_page(lay),
             Page::Shortcuts => self.shortcuts_page(),
-            Page::Laptop => self.laptop_page(),
+            Page::Settings => self.laptop_page(),
         };
         let t = self.page_anim.interpolate_with(|v| v, self.now);
         let padding = Padding { top: 22.0 + (1.0 - t) * 10.0, right: 24.0, bottom: 22.0, left: 24.0 };
@@ -1365,7 +1409,7 @@ impl App {
                 row![
                     text("Live snapshot").size(theme::ty::HEADING),
                     space::horizontal(),
-                    button(text("View history").size(theme::ty::SMALL).color(AMBER)).padding([3, 6]).style(theme::ghost).on_press(Message::Page(Page::Metrics)),
+                    button(text("View history").size(theme::ty::SMALL).color(AMBER)).padding([3, 6]).style(theme::ghost).on_press(Message::OpenCharts),
                 ]
                 .align_y(Alignment::Center),
                 tiles,
@@ -1485,6 +1529,24 @@ impl App {
             ]
             .spacing(12),
         )
+    }
+
+    /// The Insights page: the charts, or every reading, one switch apart.
+    fn insights_page(&self, lay: Layout) -> Element<'_, Message> {
+        let buttons: Vec<Element<'_, Message>> = INSIGHTS_VIEWS
+            .iter()
+            .map(|(label, view)| {
+                let selected = self.insights == *view;
+                let b = button(text(*label).size(theme::ty::SMALL)).padding([7, 16]).style(theme::segment_glow(self.glow("insights", label, selected)));
+                if selected { b } else { b.on_press(Message::InsightsView(*view)) }.into()
+            })
+            .collect();
+        let switch = container(row(buttons).spacing(2)).padding(3).style(theme::inset);
+        let content = match self.insights {
+            InsightsView::Charts => self.metrics_page(lay),
+            InsightsView::Readings => self.sensors_page(),
+        };
+        column![row![switch], content].spacing(18).into()
     }
 
     fn metrics_page(&self, lay: Layout) -> Element<'_, Message> {
@@ -1975,7 +2037,7 @@ mod tests {
     #[test]
     fn changing_page_starts_the_page_transition_and_it_ends() {
         let mut a = app();
-        let _ = a.update(Message::Page(Page::Metrics));
+        let _ = a.update(Message::Page(Page::Insights));
         let now = std::time::Instant::now();
         assert!(a.animating(now));
         assert!(!a.animating(now + Duration::from_secs(2)));
@@ -2027,9 +2089,9 @@ mod tests {
     #[test]
     fn the_laptop_page_is_reachable_and_has_a_tab() {
         let mut a = app();
-        assert!(super::PAGES.iter().any(|(p, n)| *p == Page::Laptop && *n == "This laptop"));
-        let _ = a.update(Message::Page(Page::Laptop));
-        assert_eq!(a.page, Page::Laptop);
+        assert!(super::PAGES.iter().any(|(p, n)| *p == Page::Settings && *n == "Settings"));
+        let _ = a.update(Message::Page(Page::Settings));
+        assert_eq!(a.page, Page::Settings);
         let _ = a.view(); // builds with and without controls
         a.controls = vec![row("cpu-boost", &["on", "off"], "on")];
         let _ = a.view();
@@ -2067,7 +2129,7 @@ mod tests {
     #[test]
     fn the_usage_card_builds_in_every_state_and_loading_stores_the_rows() {
         let mut a = app();
-        let _ = a.update(Message::Page(Page::Metrics));
+        let _ = a.update(Message::Page(Page::Insights));
         let _ = a.view(); // no daemon
         a.client = None;
         let now = super::unix_now() as u64;
@@ -2114,13 +2176,45 @@ mod tests {
     }
 
     #[test]
+    fn insights_switches_between_charts_and_readings_and_remembers_which() {
+        let dir = std::env::temp_dir().join(format!("ideapad-gui-insights-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let file = super::ui_state::path(&dir);
+        let mut a = app();
+        a.state_path = Some(file.clone());
+        let _ = a.update(Message::Page(Page::Insights));
+        assert_eq!(a.insights, super::InsightsView::Charts, "charts first");
+        let _ = a.view();
+        let _ = a.update(Message::InsightsView(super::InsightsView::Readings));
+        let _ = a.view();
+        let saved = super::ui_state::load(&file);
+        assert_eq!((saved.page.as_deref(), saved.view.as_deref()), (Some("insights"), Some("readings")));
+        // "View history" on the Overview goes to the charts, whatever was showing.
+        let _ = a.update(Message::OpenCharts);
+        assert_eq!((a.page, a.insights), (Page::Insights, super::InsightsView::Charts));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn old_page_names_land_on_the_page_they_were_merged_into() {
+        use super::{page_by_name, view_by_name, ui_state::canonical, InsightsView};
+        for (old, page, view) in [("metrics", Page::Insights, Some(InsightsView::Charts)), ("sensors", Page::Insights, Some(InsightsView::Readings)), ("laptop", Page::Settings, None), ("controls", Page::Controls, None), ("overview", Page::Overview, None)] {
+            let (p, v) = canonical(old).unwrap();
+            assert_eq!(page_by_name(p), page, "{old}");
+            assert_eq!(v.map(view_by_name), view, "{old}");
+        }
+        assert_eq!(page_by_name("nonsense"), Page::Overview, "an unknown name opens the home page");
+        assert_eq!(view_by_name("nonsense"), InsightsView::Charts);
+    }
+
+    #[test]
     fn page_names_on_disk_follow_the_tab_order() {
         for (i, (page, _)) in super::PAGES.iter().enumerate() {
             assert_eq!(*page as usize, i, "the tab order and the Page enum agree");
         }
         let names = super::ui_state::PAGE_NAMES;
         assert_eq!(names.len(), super::PAGES.len());
-        assert_eq!((names[Page::Controls as usize], names[Page::Shortcuts as usize], names[Page::Laptop as usize]), ("controls", "shortcuts", "laptop"));
+        assert_eq!((names[Page::Overview as usize], names[Page::Controls as usize], names[Page::Insights as usize], names[Page::Shortcuts as usize], names[Page::Settings as usize]), ("overview", "controls", "insights", "shortcuts", "settings"));
     }
 
     #[test]
@@ -2131,13 +2225,15 @@ mod tests {
             let _ = a.update(Message::Hotkey(Key::Character(d.into()), Modifiers::CTRL));
         };
         ctrl(&mut a, "3");
-        assert_eq!(a.page, Page::Sensors);
+        assert_eq!(a.page, Page::Insights);
         ctrl(&mut a, "5");
-        assert_eq!(a.page, Page::Laptop);
+        assert_eq!(a.page, Page::Settings);
+        ctrl(&mut a, "2");
+        assert_eq!(a.page, Page::Controls);
         ctrl(&mut a, "1");
-        assert_eq!(a.page, Page::Controls);
+        assert_eq!(a.page, Page::Overview);
         ctrl(&mut a, "9"); // not a page
-        assert_eq!(a.page, Page::Controls);
+        assert_eq!(a.page, Page::Overview);
         // Escape peels things off from the inside out.
         let esc = |a: &mut App| {
             let _ = a.update(Message::Hotkey(Key::Named(Named::Escape), Modifiers::empty()));
@@ -2154,7 +2250,7 @@ mod tests {
         esc(&mut a);
         assert!(a.toasts.is_empty(), "then the toasts");
         // The search key does nothing on a page without a filter, and the others do not panic.
-        for p in [Page::Controls, Page::Metrics, Page::Sensors, Page::Shortcuts, Page::Laptop] {
+        for p in [Page::Overview, Page::Controls, Page::Insights, Page::Shortcuts, Page::Settings] {
             a.page = p;
             let _ = a.update(Message::Hotkey(Key::Character("/".into()), Modifiers::empty()));
         }
@@ -2211,7 +2307,7 @@ mod tests {
     fn without_a_state_path_nothing_is_written() {
         let mut a = app();
         assert!(a.state_path.is_none(), "tests never touch the real config");
-        let _ = a.update(Message::Page(Page::Metrics));
+        let _ = a.update(Message::Page(Page::Insights));
         let _ = a.update(Message::Pin("x".into()));
     }
 
@@ -2301,7 +2397,7 @@ mod tests {
         assert_eq!(a.float(&a.roles().battery_label("charge")), Some(50.0));
         a.recent_watts = 10.0;
         assert_eq!(a.time_left().as_deref(), Some("3 h 00 m"), "time left works with BAT1");
-        for page in [Page::Controls, Page::Metrics, Page::Sensors, Page::Laptop] {
+        for page in [Page::Overview, Page::Controls, Page::Insights, Page::Settings] {
             let _ = a.update(Message::Page(page));
             let _ = a.view(); // no AMD sensors, no GPU: every page still builds
         }
@@ -2549,7 +2645,7 @@ mod tests {
     fn every_page_renders_at_every_width() {
         let mut a = app();
         for w in [400.0, 510.0, 740.0, 1000.0, 1240.0, 1600.0] {
-            for page in [Page::Controls, Page::Metrics, Page::Sensors, Page::Shortcuts, Page::Laptop] {
+            for page in [Page::Overview, Page::Controls, Page::Insights, Page::Shortcuts, Page::Settings] {
                 a.page = page;
                 let _ = a.view_at(super::Layout { width: w });
             }
