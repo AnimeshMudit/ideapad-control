@@ -359,7 +359,8 @@ pub fn chip_button(selected: bool) -> impl Fn(&Theme, button::Status) -> button:
         let hovered = matches!(status, button::Status::Hovered | button::Status::Pressed);
         button::Style {
             background: if selected { Some(Background::Color(col().amber)) } else { hovered.then_some(Background::Color(col().hover)) },
-            text_color: if selected { col().on_amber } else { col().text },
+            // A button that cannot be pressed right now looks like it (a selected one is just the chosen option).
+            text_color: if selected { col().on_amber } else if status == button::Status::Disabled { col().faint } else { col().text },
             border: Border { color: if selected { col().amber } else { col().panel_border }, width: 1.0, radius: 99.0.into() },
             ..Default::default()
         }
@@ -378,6 +379,17 @@ pub fn bar_fill(_: &Theme) -> container::Style {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_button_that_cannot_be_pressed_looks_dimmed() {
+        let style = chip_button(false);
+        let on = style(&Theme::Dark, button::Status::Active).text_color;
+        let off = style(&Theme::Dark, button::Status::Disabled).text_color;
+        assert_ne!(on, off);
+        assert_eq!(off, col().faint);
+        // The chosen option of a group has nothing to press either, and must stay bright.
+        assert_eq!(chip_button(true)(&Theme::Dark, button::Status::Disabled).text_color, col().on_amber);
+    }
 
     fn lin(c: f32) -> f64 {
         let c = f64::from(c);
