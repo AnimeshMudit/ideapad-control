@@ -18,20 +18,21 @@ _ideapad_control_names() {
 
 _ideapad_control() {
     local cur=${COMP_WORDS[COMP_CWORD]} prev=${COMP_WORDS[COMP_CWORD-1]}
-    local cmds="status report doctor controls set toggle cycle keybinds auto saver notify preset insights history"
-    local opts="--json --csv --window --dry-run --force --details --name --direct --bus --root --help"
+    local cmds="status report doctor controls set toggle cycle keybinds auto saver notify bench preset insights history"
+    local opts="--json --csv --window --load --core --seconds --dry-run --force --details --name --direct --bus --root --help"
     local controls="conservation profile charge-type cpu-boost kbd-backlight fn-lock usb-charging"
     local i cmd="" cmd_at=0
 
     case $prev in
         --bus) COMPREPLY=($(compgen -W "system session" -- "$cur")); return ;;
         --root) COMPREPLY=($(compgen -d -- "$cur")); return ;;
-        --window | --name) return ;;
+        --load) COMPREPLY=($(compgen -W "one all fast compact" -- "$cur")); return ;;
+        --window | --name | --core | --seconds) return ;;
     esac
 
     for ((i = 1; i < COMP_CWORD; i++)); do
         case ${COMP_WORDS[i]} in
-            --bus | --root | --window | --name) ((i++)) ;;
+            --bus | --root | --window | --name | --load | --core | --seconds) ((i++)) ;;
             -*) ;;
             *) cmd=${COMP_WORDS[i]}; cmd_at=$i; break ;;
         esac
@@ -51,7 +52,7 @@ _ideapad_control() {
     local args=() j
     for ((j = cmd_at + 1; j < COMP_CWORD; j++)); do
         case ${COMP_WORDS[j]} in
-            --bus | --root | --window | --name) ((j++)) ;;
+            --bus | --root | --window | --name | --load | --core | --seconds) ((j++)) ;;
             -*) ;;
             *) args+=("${COMP_WORDS[j]}") ;;
         esac

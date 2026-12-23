@@ -6,7 +6,7 @@
 use std::path::{Path, PathBuf};
 
 /// Names used on disk (and by the `--page` option).
-pub const PAGE_NAMES: [&str; 5] = ["overview", "controls", "insights", "shortcuts", "settings"];
+pub const PAGE_NAMES: [&str; 6] = ["overview", "controls", "performance", "insights", "shortcuts", "settings"];
 
 /// Which part of the Insights page was showing.
 pub const VIEW_NAMES: [&str; 2] = ["charts", "readings"];
@@ -16,6 +16,7 @@ pub fn canonical(name: &str) -> Option<(&'static str, Option<&'static str>)> {
     match name {
         "overview" => Some(("overview", None)),
         "controls" => Some(("controls", None)),
+        "performance" => Some(("performance", None)),
         "insights" => Some(("insights", None)),
         "shortcuts" => Some(("shortcuts", None)),
         "settings" => Some(("settings", None)),

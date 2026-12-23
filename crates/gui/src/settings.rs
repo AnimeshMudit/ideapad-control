@@ -23,10 +23,10 @@ pub fn control_label(id: &str) -> String {
 }
 
 pub const KEYS: [(&str, &str); 4] = [
-    ("Ctrl + 1 … 5", "Switch between the five pages"),
+    ("Ctrl + 1 … 6", "Switch between the six pages"),
     ("/", "Jump to the filter box (Insights readings and Shortcuts)"),
     ("Esc", "Close what is open: a question, an editor, the checks, the notices"),
-    ("Ctrl + 1 … 5 while recording", "Recorded as the shortcut instead (Esc stops recording)"),
+    ("Ctrl + 1 … 6 while recording", "Recorded as the shortcut instead (Esc stops recording)"),
 ];
 
 impl App {

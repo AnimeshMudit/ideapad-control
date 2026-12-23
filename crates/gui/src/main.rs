@@ -7,7 +7,7 @@
 //! Developer flags (not needed for normal use):
 //!   --session-bus            talk to a dev daemon on the session bus
 //!   --page <controls|metrics|sensors|shortcuts|laptop>   open on that page
-//!   --demo <toasts|confirm|banner|shortcuts-all|shortcuts-change|shortcuts-clash|shortcuts-edit|clean>   start in a sample state (developer: for screenshots)
+//!   --demo <toasts|confirm|banner|shortcuts-all|shortcuts-change|shortcuts-clash|shortcuts-edit|clean|clock-test|clock-results>   start in a sample state (developer: for screenshots)
 //!   --scale <0.4..3>         draw at this scale (developer: simulate a narrower or wider window)
 //!   --window <seconds>       open the history charts on this window (900, 3600, 21600 or 86400)
 //!   IDEAPAD_PERF=1 (environment)  print update/view/chart-paint timings every ~2 s
@@ -21,6 +21,7 @@ const APP_ID: &str = "ideapad-control";
 
 mod chart;
 mod perf;
+mod performance;
 mod pill;
 mod smooth;
 mod summary;
@@ -115,6 +116,8 @@ enum Page {
     /// The home page: how the laptop is doing and the things you do most.
     Overview,
     Controls,
+    /// Live clocks, busy programs and the clock test.
+    Performance,
     /// Charts and every sensor reading.
     Insights,
     Shortcuts,
@@ -132,6 +135,7 @@ enum InsightsView {
 fn page_by_name(name: &str) -> Page {
     match name {
         "controls" => Page::Controls,
+        "performance" => Page::Performance,
         "insights" => Page::Insights,
         "shortcuts" => Page::Shortcuts,
         "settings" => Page::Settings,
@@ -147,8 +151,8 @@ const MOTION_CHOICES: [(&str, bool); 2] = [("Full", false), ("Reduced", true)];
 
 const INSIGHTS_VIEWS: [(&str, InsightsView); 2] = [("Charts", InsightsView::Charts), ("All readings", InsightsView::Readings)];
 
-const PAGES: [(Page, &str); 5] =
-    [(Page::Overview, "Overview"), (Page::Controls, "Controls"), (Page::Insights, "Insights"), (Page::Shortcuts, "Shortcuts"), (Page::Settings, "Settings")];
+const PAGES: [(Page, &str); 6] =
+    [(Page::Overview, "Overview"), (Page::Controls, "Controls"), (Page::Performance, "Performance"), (Page::Insights, "Insights"), (Page::Shortcuts, "Shortcuts"), (Page::Settings, "Settings")];
 
 /// How much room a page has (logical pixels) and the layout choices that follow from it.
 ///
@@ -165,11 +169,11 @@ impl Layout {
     const PANEL_PAD: f32 = 40.0;
     const GAP: f32 = 16.0;
     /// Below this the top bar needs two rows.
-    const TOP_BAR_ONE_ROW: f32 = 680.0;
-    /// The laptop's name beside the logo needs this much room next to five tabs and the status.
-    const TOP_BAR_CHIP: f32 = 1450.0;
+    const TOP_BAR_ONE_ROW: f32 = 720.0;
+    /// The laptop's name beside the logo needs this much room next to six tabs and the status.
+    const TOP_BAR_CHIP: f32 = 1580.0;
     /// So does the temperature / battery readout on the right.
-    const TOP_BAR_READOUT: f32 = 1300.0;
+    const TOP_BAR_READOUT: f32 = 1420.0;
 
     /// Side by side only when both columns have room; otherwise one column, top to bottom.
     fn two_columns(self) -> bool {
@@ -240,6 +244,7 @@ type HistoryData = (Vec<SampleRow>, Vec<HealthRow>, Vec<UsageTuple>, f64);
 #[derive(Debug, Clone)]
 enum Message {
     Tick,
+    Perf(performance::Msg),
     /// A background sensor read finished.
     Collected(Report),
     /// One animation frame (only subscribed to while something is moving).
@@ -357,6 +362,7 @@ struct App {
     info: Vec<InfoRow>,
     status: String,
     kb: shortcuts::State,
+    perf: performance::State,
     busy: bool,
     page: Page,
     window: u64,
@@ -471,6 +477,10 @@ impl App {
         use ideapad_control_core::doctor::{Check, Level};
         let now = Instant::now();
         match demo {
+            Some("clock-results") => self.perf.demo_results(),
+            Some("clock-test") => {
+                let _ = self.perf_update(performance::Msg::Start);
+            }
             Some("toasts") => {
                 self.toasts.push("cpu-boost: on → off", Some(("cpu-boost".into(), "on".into())), now);
                 self.toasts.push("Saved preset 'Gaming'", None, now);
@@ -515,6 +525,7 @@ impl App {
             info: system_info(&Sysfs::system()),
             status: String::new(),
             kb: shortcuts::State::default(),
+            perf: performance::State::default(),
             busy: false,
             page,
             window,
@@ -563,9 +574,11 @@ impl App {
                 app.apply_saved(&saved);
             }
         }
+        // Starting on the Performance page needs a first reading without waiting for a tick.
+        let first_read = app.perf_read();
         // Starting on the Shortcuts page (the screenshot flag does) has no click to trigger its load.
         let task = if page == Page::Shortcuts { Task::batch([Self::connect(bus), Self::kb_load()]) } else { Self::connect(bus) };
-        (app, task)
+        (app, Task::batch([task, first_read]))
     }
 
     /// New history data or a different time window: restamp the right edge and redraw the charts.
@@ -669,8 +682,9 @@ impl App {
                     self.collecting = true;
                     Task::perform(blocking(|| collect(&Sysfs::system())), Message::Collected)
                 };
-                Task::batch([net, shot, sensors])
+                Task::batch([net, shot, sensors, self.perf_read()])
             }
+            Message::Perf(msg) => self.perf_update(msg),
             Message::Collected(report) => {
                 self.collecting = false;
                 self.report = report;
@@ -829,7 +843,7 @@ impl App {
                 self.page_anim = if self.reduce_motion { Animation::new(1.0).quick().easing(Easing::EaseOutCubic) } else { Animation::new(0.0).quick().easing(Easing::EaseOutCubic).go(1.0, at) };
                 self.now = at;
                 self.remember();
-                if p == Page::Shortcuts { Self::kb_load() } else { Task::none() }
+                if p == Page::Shortcuts { Self::kb_load() } else { self.perf_read() }
             }
             Message::KbLoaded(_) | Message::KbRefresh | Message::KbView(_) | Message::KbEdit(_) | Message::KbAdd | Message::KbEditCustom(_) | Message::KbChange(_) | Message::KbDisable(_) | Message::KbRemoveCustom(_) | Message::KbReload | Message::KbLabel(_) | Message::KbCommand(_) | Message::KbCancel | Message::KbInput(_) | Message::KbRecord | Message::KbKey(..) | Message::KbFilter(_) | Message::KbSave | Message::KbClear(_) | Message::KbSaved(_) | Message::KbCopyLine => self.kb_update(message),
             Message::Window(secs) => {
@@ -1102,6 +1116,12 @@ impl App {
             _ => None,
         });
         let tick = Subscription::batch([tick, keys]);
+        // A running clock test redraws its progress more often than the normal tick.
+        let tick = if self.perf.running() {
+            Subscription::batch([tick, time::every(Duration::from_millis(500)).map(|_| Message::Perf(performance::Msg::Step))])
+        } else {
+            tick
+        };
         // Frames are only requested while something is actually moving, so an idle window costs nothing.
         if self.animating(Instant::now()) {
             Subscription::batch([tick, window::frames().map(Message::Frame)])
@@ -1262,6 +1282,7 @@ impl App {
         let content: Element<'_, Message> = match self.page {
             Page::Overview => self.overview_page(lay),
             Page::Controls => self.controls_page(lay),
+            Page::Performance => self.performance_page(lay),
             Page::Insights => self.insights_page(lay),
             Page::Shortcuts => self.shortcuts_page(),
             Page::Settings => self.settings_page(lay),
@@ -1290,10 +1311,10 @@ impl App {
             Some(Value::Text(s)) => s.clone(),
             _ => "This laptop".into(),
         };
-        let narrow = width < 1100.0;
+        let narrow = width < 1220.0;
         let mut left = row![canvas(Bolt).width(34).height(34)].spacing(10).align_y(Alignment::Center);
-        // Below this the five tabs and the title no longer fit side by side: keep just the logo.
-        if width >= 980.0 {
+        // Below this the six tabs and the title no longer fit side by side: keep just the logo.
+        if width >= 1100.0 {
             left = left.push(text("IdeaPad Control").size(21).wrapping(Wrapping::None));
         }
         if width >= Layout::TOP_BAR_CHIP {
@@ -1307,7 +1328,7 @@ impl App {
                 Seg { label: (*name).to_string(), glow: self.glow("page", name, selected), press: (!selected).then_some(Message::Page(*page)) }
             })
             .collect();
-        let nav = container(segmented(tabs, theme::ty::BODY, if narrow { 11.0 } else { 16.0 }, theme::Look::Tab)).padding(4).style(theme::inset);
+        let nav = container(segmented(tabs, theme::ty::BODY, if width < 900.0 { 7.0 } else if narrow { 11.0 } else { 16.0 }, theme::Look::Tab)).padding(4).style(theme::inset);
 
         let fmt = |v: Option<f64>, unit: &str| v.map_or("n/a".to_string(), |v| format!("{v:.0} {unit}"));
         let mut quick = row![
@@ -1330,7 +1351,7 @@ impl App {
             row![daemon].align_y(Alignment::Center)
         };
 
-        // Too narrow for logo, five tabs and status on one line: logo and status on top, tabs below.
+        // Too narrow for logo, six tabs and status on one line: logo and status on top, tabs below.
         if width < Layout::TOP_BAR_ONE_ROW {
             return container(
                 column![
@@ -2484,7 +2505,7 @@ mod tests {
                 let mut a = app();
                 let _ = a.update(Message::SetAppearance(look));
                 let _ = a.update(Message::SetMotion(reduced));
-                for page in [Page::Overview, Page::Controls, Page::Insights, Page::Shortcuts, Page::Settings] {
+                for page in [Page::Overview, Page::Controls, Page::Performance, Page::Insights, Page::Shortcuts, Page::Settings] {
                     let _ = a.update(Message::Page(page));
                     let _ = a.view_at(super::Layout { width: 740.0 });
                     let _ = a.view_at(super::Layout { width: 1536.0 });
@@ -2507,7 +2528,7 @@ mod tests {
         assert_eq!((a.appearance, super::theme::appearance()), (Appearance::Light, Appearance::Light), "the app and the colours both switch");
         assert_eq!(super::ui_state::load(&file).appearance, Appearance::Light);
         // Every page still draws in light, at a narrow and a wide window.
-        for page in [Page::Overview, Page::Controls, Page::Insights, Page::Shortcuts, Page::Settings] {
+        for page in [Page::Overview, Page::Controls, Page::Performance, Page::Insights, Page::Shortcuts, Page::Settings] {
             a.page = page;
             let _ = a.view_at(super::Layout { width: 740.0 });
             let _ = a.view_at(super::Layout { width: 1240.0 });
@@ -2576,8 +2597,10 @@ mod tests {
             let _ = a.update(Message::Hotkey(Key::Character(d.into()), Modifiers::CTRL));
         };
         ctrl(&mut a, "3");
+        assert_eq!(a.page, Page::Performance);
+        ctrl(&mut a, "4");
         assert_eq!(a.page, Page::Insights);
-        ctrl(&mut a, "5");
+        ctrl(&mut a, "6");
         assert_eq!(a.page, Page::Settings);
         ctrl(&mut a, "2");
         assert_eq!(a.page, Page::Controls);
@@ -2601,7 +2624,7 @@ mod tests {
         esc(&mut a);
         assert!(a.toasts.is_empty(), "then the toasts");
         // The search key does nothing on a page without a filter, and the others do not panic.
-        for p in [Page::Overview, Page::Controls, Page::Insights, Page::Shortcuts, Page::Settings] {
+        for p in [Page::Overview, Page::Controls, Page::Performance, Page::Insights, Page::Shortcuts, Page::Settings] {
             a.page = p;
             let _ = a.update(Message::Hotkey(Key::Character("/".into()), Modifiers::empty()));
         }
@@ -3055,7 +3078,7 @@ mod tests {
     fn every_page_renders_at_every_width() {
         let mut a = app();
         for w in [400.0, 510.0, 740.0, 1000.0, 1240.0, 1600.0] {
-            for page in [Page::Overview, Page::Controls, Page::Insights, Page::Shortcuts, Page::Settings] {
+            for page in [Page::Overview, Page::Controls, Page::Performance, Page::Insights, Page::Shortcuts, Page::Settings] {
                 a.page = page;
                 let _ = a.view_at(super::Layout { width: w });
             }

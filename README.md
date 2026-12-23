@@ -56,6 +56,7 @@ lacks are hidden or marked "not available".
 | **Notifications** (off by default) | A desktop notification when auto power mode or the battery saver switches, saying what is now applied. Enable with `systemctl --user enable --now ideapad-control-notify.service`. |
 | **After sleep** | Re-applies your saved settings (firmware can reset some) and the active rule. |
 | **Presets** | Named bundles. Built in: Travel / Max runtime, Docked at desk, Heavy build / Compute. Save your own in the window or CLI. One authorization applies the whole bundle, skips what the laptop lacks, orders steps safely and stops at the first failure. |
+| **Performance** | Each core's clock against what the profile allows, temperature, chip power and the busiest programs. A clock test loads one core, all cores, or only the fast or compact ones, for 15 s to 5 min, and reports peak and settled clocks. |
 | **Insights** | Kept 35 days: energy on battery (24 h / 7 d / 30 d), time on battery vs plugged in, draw per profile, daily energy, time left. Counted on battery only; sleep never counted. `insights --csv` exports it. |
 | **History** | Temperatures, power and charge for 24 h, plus battery-wear tracking over months. |
 | **This laptop** | Model, BIOS, kernel, CPU, memory, battery, drivers, supported controls. Serial numbers are never read. |
@@ -110,6 +111,8 @@ ideapad-control toggle cpu-boost          # flip an on/off control (also: fn-loc
 ideapad-control cycle profile             # next value (also: kbd-backlight, charge-type)
 ideapad-control auto on                   # maximum performance while plugged in (off to disable)
 ideapad-control saver on 20               # battery saver at 20% (off to disable)
+ideapad-control bench                     # clock test: one core for 30 s
+ideapad-control bench --load all --seconds 90   # or fast, compact; --core N picks one core
 ideapad-control notify                    # notify on those switches (or enable the user service)
 ideapad-control preset apply "Gaming"     # one authorization for the whole bundle
 ideapad-control preset save "Gaming"      # store the current settings under a name
@@ -126,12 +129,12 @@ Tab completion for bash, zsh and fish is installed with the package and by `inst
 
 ### In the window
 
-Five pages: **Overview** (battery and temperatures now, power profile, quick presets, automatic modes, anything
-needing attention), **Controls**, **Insights**, **Shortcuts** and **Settings**.
+Six pages: **Overview** (battery and temperatures now, power profile, quick presets, automatic modes, anything
+needing attention), **Controls**, **Performance**, **Insights**, **Shortcuts** and **Settings**.
 
 | | |
 |---|---|
-| **Keys** | `Ctrl+1` to `Ctrl+5` switch pages · `/` jumps to the filter box · `Esc` closes whatever is open |
+| **Keys** | `Ctrl+1` to `Ctrl+6` switch pages · `/` jumps to the filter box · `Esc` closes whatever is open |
 | **Feedback** | A card at the bottom right: green done, red failed (with why), amber waiting for authorization. Changes have **Undo** for a few seconds. |
 | **Safety** | Presets that turn on conservation mode ask first. |
 | **No service?** | A banner says what is switched off; **Find out why** runs the `doctor` checks in place. |

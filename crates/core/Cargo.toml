@@ -6,3 +6,7 @@ license.workspace = true
 
 [lints]
 workspace = true
+
+[dependencies]
+# Safe wrapper for pinning a clock-test thread to one processor.
+rustix = { version = "1", features = ["thread"] }

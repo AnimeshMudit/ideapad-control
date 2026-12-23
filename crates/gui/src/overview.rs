@@ -38,7 +38,7 @@ pub struct Facts {
 pub const TIPS: [&str; 4] = [
     "Change how the laptop behaves right here, or on the Controls page. Hover a ? anywhere for a plain explanation; Settings has the full list.",
     "The power profile is the quickest lever: Power saver lasts longest, Performance is fastest.",
-    "Ctrl + 1 to 5 switch pages. On Shortcuts you can put any of this on a key and see what every shortcut does.",
+    "Ctrl + 1 to 6 switch pages. On Shortcuts you can put any of this on a key and see what every shortcut does.",
     "Changes that need permission ask for your approval once. The notice that appears afterwards has an Undo.",
 ];
 

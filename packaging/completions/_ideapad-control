@@ -26,6 +26,7 @@ _ideapad_control() {
         'auto:maximum performance while plugged in'
         'saver:battery saver'
         'preset:bundles of settings'
+        'bench:test what clock speed the processor reaches'
         'notify:desktop notifications for automatic switches'
         'insights:energy and usage summary'
         'history:sensor history as CSV'
@@ -36,6 +37,9 @@ _ideapad_control() {
         '--json[machine-readable output]' \
         '--csv[CSV output]' \
         '--window[history window]:seconds: ' \
+        '--load[what the clock test loads]:load:(one all fast compact)' \
+        '--core[processor for a one-core test]:number: ' \
+        '--seconds[length of the clock test]:seconds: ' \
         '--dry-run[show what would change, change nothing]' \
         '--force[take over a key combination another bind uses]' \
         '--name[name for a custom shortcut]:name: ' \

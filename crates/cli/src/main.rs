@@ -18,6 +18,7 @@ macro_rules! print {
     }};
 }
 
+mod bench;
 mod keys;
 mod notify;
 
@@ -45,6 +46,7 @@ USAGE:
     ideapad-control set <control> <value> [--dry-run] [--direct] [--bus session] [--root <dir>]
     ideapad-control auto [on|off|status] [--bus session]
     ideapad-control saver [on [percent]|off|status] [--bus session]
+    ideapad-control bench [--load one|all|fast|compact] [--core N] [--seconds 5..600]
     ideapad-control notify [--bus session]      notify on automatic mode switches (runs until stopped)
     ideapad-control preset [list|apply <name> [--dry-run]|save <name> [control=value ...]|delete <name>] [--bus session]
     ideapad-control insights [--csv] [--bus session]
@@ -100,6 +102,9 @@ settings back. Off by default.
 runs as you, not root, until stopped; to start it at login:
 `systemctl --user enable --now ideapad-control-notify.service`.
 
+`bench` is the clock test: it keeps the chosen cores busy (one core for 30 s by default) and
+reports the clocks, temperature and power it saw. It changes no setting.
+
 `auto` is auto power mode (needs the daemon): while the charger is plugged in everything runs at
 maximum (performance profile, CPU boost, fast charging); unplugging puts back exactly what was
 set before. Conservation mode is never touched. Off by default; `auto on` / `auto off` change it.
@@ -108,7 +113,7 @@ set before. Conservation mode is never touched. Off by default; `auto on` / `aut
 fn main() -> ExitCode {
     let mut args = std::env::args().skip(1);
     let cmd = match args.next() {
-        Some(c) if matches!(c.as_str(), "status" | "report" | "doctor" | "controls" | "set" | "toggle" | "cycle" | "keybinds" | "__complete" | "auto" | "saver" | "insights" | "history" | "preset" | "notify") => c,
+        Some(c) if matches!(c.as_str(), "status" | "report" | "doctor" | "controls" | "set" | "toggle" | "cycle" | "keybinds" | "__complete" | "auto" | "saver" | "insights" | "history" | "preset" | "notify" | "bench") => c,
         Some(c) if c == "-h" || c == "--help" => {
             print!("{USAGE}");
             return ExitCode::SUCCESS;
@@ -127,6 +132,7 @@ fn main() -> ExitCode {
     let (mut csv, mut window, mut force) = (false, 3600u64, false);
     let mut name: Option<String> = None;
     let mut details = false;
+    let (mut load, mut core, mut seconds) = (None::<String>, None::<usize>, bench::DEFAULT_SECS);
     let mut bus = Bus::System;
     let mut positional: Vec<String> = Vec::new();
     while let Some(a) = args.next() {
@@ -137,6 +143,27 @@ fn main() -> ExitCode {
                 Some(w) => window = w,
                 None => {
                     eprintln!("--window needs a number of seconds");
+                    return ExitCode::from(2);
+                }
+            },
+            "--load" => match args.next() {
+                Some(l) => load = Some(l),
+                None => {
+                    eprintln!("--load needs one, all, fast or compact");
+                    return ExitCode::from(2);
+                }
+            },
+            "--core" => match args.next().and_then(|v| v.trim_start_matches("cpu").parse().ok()) {
+                Some(n) => core = Some(n),
+                None => {
+                    eprintln!("--core needs a processor number");
+                    return ExitCode::from(2);
+                }
+            },
+            "--seconds" => match args.next().and_then(|v| v.parse().ok()) {
+                Some(n) => seconds = n,
+                None => {
+                    eprintln!("--seconds needs a number of seconds");
                     return ExitCode::from(2);
                 }
             },
@@ -179,7 +206,7 @@ fn main() -> ExitCode {
     }
 
     // A fake --root is always direct: it must never be sent to a real daemon.
-    let use_daemon = !direct && root.is_none() && cmd != "status" && cmd != "notify";
+    let use_daemon = !direct && root.is_none() && cmd != "status" && cmd != "notify" && cmd != "bench";
     let client = if use_daemon { Client::connect(bus) } else { None };
     let fs = root.map(Sysfs::with_root).unwrap_or_else(Sysfs::system);
     match cmd.as_str() {
@@ -220,6 +247,13 @@ fn main() -> ExitCode {
         "auto" => auto_power(client.as_ref(), &positional),
         "saver" => battery_saver(client.as_ref(), &positional),
         "notify" => notify::run(bus),
+        "bench" => match bench::parse_load(load.as_deref(), core) {
+            Ok(l) => bench::run(&fs, l, seconds),
+            Err(e) => {
+                eprintln!("{e}");
+                ExitCode::from(2)
+            }
+        },
         "preset" => preset(client.as_ref(), &positional, dry_run),
         "insights" => insights(client.as_ref(), csv),
         "history" => history_csv(client.as_ref(), window),

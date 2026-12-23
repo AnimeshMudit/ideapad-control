@@ -1,6 +1,6 @@
 # fish completion for ideapad-control
 
-set -l __ic_cmds status report doctor controls set toggle cycle keybinds auto saver notify preset insights history
+set -l __ic_cmds status report doctor controls set toggle cycle keybinds auto saver notify bench preset insights history
 
 function __ic_values
     switch $argv[1]
@@ -24,7 +24,7 @@ function __ic_words
             continue
         end
         switch $w
-            case --bus --root --window --name
+            case --bus --root --window --name --load --core --seconds
                 set skip 1
             case '-*'
             case '*'
@@ -47,6 +47,9 @@ complete -c ideapad-control -f
 # Commands and flags
 complete -c ideapad-control -n __ic_no_command -a "$__ic_cmds"
 complete -c ideapad-control -l json -d 'Machine-readable output'
+complete -c ideapad-control -l load -x -a 'one all fast compact' -d 'What the clock test loads'
+complete -c ideapad-control -l core -x -d 'Processor for a one-core test'
+complete -c ideapad-control -l seconds -x -d 'Length of the clock test'
 complete -c ideapad-control -l csv -d 'CSV output'
 complete -c ideapad-control -l window -x -d 'History window in seconds'
 complete -c ideapad-control -l dry-run -d 'Show what would change, change nothing'

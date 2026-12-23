@@ -3,8 +3,10 @@
 //! Every backend reads through a [`Sysfs`] root so tests can point at a fake tree.
 
 pub mod backends;
+pub mod bench;
 pub mod compat;
 pub mod control;
+pub mod cpu;
 pub mod doctor;
 pub mod history;
 pub mod insights;
