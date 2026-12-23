@@ -31,7 +31,7 @@ impl Snapshot {
         let mut procs = cpu::proc_sample(&fs);
         // The clock test runs inside this program, so say which one it is.
         if let Some(own) = procs.get_mut(&std::process::id()) {
-            own.0 = "IdeaPad Control (this app and its test)".into();
+            own.0 = "IdeaPad Control (this app)".into();
         }
         Snapshot { cores: cpu::cores(&fs), temp_c: cpu::temperature(&fs), watts: cpu::package_watts(&fs), procs, at: Instant::now() }
     }
@@ -205,7 +205,8 @@ impl App {
     fn programs_panel(&self, lay: Layout) -> Element<'_, Message> {
         let head = lay.head("Busiest programs", "Share of one core. 100% is one core fully busy.", space::horizontal().width(0).into());
         let mut body = column![head].spacing(12);
-        let draw = self.float(&self.roles().battery_label("power draw"));
+        // A full battery on the charger can report a trickle as "discharging"; that is not a draw.
+        let draw = self.float(&self.roles().battery_label("power draw")).filter(|w| *w >= 0.5);
         body = body.push(match draw.filter(|_| self.discharging()) {
             Some(w) => info_tile("Drawing from the battery", format!("{w:.1} W")),
             None => info_tile("Drawing from the battery", "not discharging".into()),

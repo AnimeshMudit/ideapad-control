@@ -53,7 +53,7 @@ lacks are hidden or marked "not available".
 |---|---|
 | **Auto power mode** (off by default) | Plugged in: saves your profile, boost and charge type, then switches to Performance, boost on, Fast charge. Unplugged: restores exactly what was saved, even after a crash or reboot. Never touches conservation mode. |
 | **Battery saver** (off by default) | On battery at 10, 20 or 30%: Power saver with boost off; plugging in restores your settings. Shares the saved snapshot with auto power mode, so the two cannot fight. |
-| **Notifications** (off by default) | A desktop notification when auto power mode or the battery saver switches, saying what is now applied. Enable with `systemctl --user enable --now ideapad-control-notify.service`. |
+| **Notifications** (off by default) | A desktop notification when auto power mode or the battery saver switches, saying what is now applied. Switch it on under Controls → Auto power mode, or with `systemctl --user enable --now ideapad-control-notify.service`. |
 | **After sleep** | Re-applies your saved settings (firmware can reset some) and the active rule. |
 | **Presets** | Named bundles. Built in: Travel / Max runtime, Docked at desk, Heavy build / Compute. Save your own in the window or CLI. One authorization applies the whole bundle, skips what the laptop lacks, orders steps safely and stops at the first failure. |
 | **Performance** | Each core's clock against what the profile allows, temperature, chip power and the busiest programs. A clock test loads one core, all cores, or only the fast or compact ones, for 15 s to 5 min, and reports peak and settled clocks. |

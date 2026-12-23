@@ -31,6 +31,7 @@ mod daemon_help;
 mod feedback;
 mod help;
 mod hotkeys;
+mod notifications;
 mod overview;
 mod settings;
 mod shortcuts;
@@ -244,6 +245,7 @@ type HistoryData = (Vec<SampleRow>, Vec<HealthRow>, Vec<UsageTuple>, f64);
 #[derive(Debug, Clone)]
 enum Message {
     Tick,
+    Notify(notifications::Msg),
     Perf(performance::Msg),
     /// A background sensor read finished.
     Collected(Report),
@@ -363,6 +365,8 @@ struct App {
     status: String,
     kb: shortcuts::State,
     perf: performance::State,
+    /// Whether notifications are on; `None` if their service is not installed.
+    notify: Option<bool>,
     busy: bool,
     page: Page,
     window: u64,
@@ -526,6 +530,7 @@ impl App {
             status: String::new(),
             kb: shortcuts::State::default(),
             perf: performance::State::default(),
+            notify: None,
             busy: false,
             page,
             window,
@@ -578,7 +583,7 @@ impl App {
         let first_read = app.perf_read();
         // Starting on the Shortcuts page (the screenshot flag does) has no click to trigger its load.
         let task = if page == Page::Shortcuts { Task::batch([Self::connect(bus), Self::kb_load()]) } else { Self::connect(bus) };
-        (app, Task::batch([task, first_read]))
+        (app, Task::batch([task, first_read, Self::notify_load()]))
     }
 
     /// New history data or a different time window: restamp the right edge and redraw the charts.
@@ -685,6 +690,7 @@ impl App {
                 Task::batch([net, shot, sensors, self.perf_read()])
             }
             Message::Perf(msg) => self.perf_update(msg),
+            Message::Notify(msg) => self.notify_update(msg),
             Message::Collected(report) => {
                 self.collecting = false;
                 self.report = report;
@@ -843,7 +849,11 @@ impl App {
                 self.page_anim = if self.reduce_motion { Animation::new(1.0).quick().easing(Easing::EaseOutCubic) } else { Animation::new(0.0).quick().easing(Easing::EaseOutCubic).go(1.0, at) };
                 self.now = at;
                 self.remember();
-                if p == Page::Shortcuts { Self::kb_load() } else { self.perf_read() }
+                match p {
+                    Page::Shortcuts => Self::kb_load(),
+                    Page::Controls => Self::notify_load(),
+                    _ => self.perf_read(),
+                }
             }
             Message::KbLoaded(_) | Message::KbRefresh | Message::KbView(_) | Message::KbEdit(_) | Message::KbAdd | Message::KbEditCustom(_) | Message::KbChange(_) | Message::KbDisable(_) | Message::KbRemoveCustom(_) | Message::KbReload | Message::KbLabel(_) | Message::KbCommand(_) | Message::KbCancel | Message::KbInput(_) | Message::KbRecord | Message::KbKey(..) | Message::KbFilter(_) | Message::KbSave | Message::KbClear(_) | Message::KbSaved(_) | Message::KbCopyLine => self.kb_update(message),
             Message::Window(secs) => {
@@ -1161,6 +1171,9 @@ impl App {
 
     /// Run after every update: start the eases that the new state calls for.
     fn sync_animations(&mut self) {
+        if let Some(on) = self.notify {
+            self.aim("sw", "notify", on, Instant::now());
+        }
         let at = Instant::now();
         for (page, name) in PAGES {
             let selected = self.page == page;
@@ -1558,6 +1571,24 @@ impl App {
                 .align_y(Alignment::Center),
             );
         }
+
+        let notify: Element<'_, Message> = match self.notify {
+            Some(on) => self.switch_widget("notify", on, true, Message::Notify(notifications::Msg::Set(!on))),
+            None => text("Not installed").size(theme::ty::SMALL).color(col().faint).into(),
+        };
+        body = body.push(
+            row![
+                column![
+                    text("Notifications").size(theme::ty::LABEL),
+                    text("Show a desktop message when either of these switches your settings.").size(theme::ty::SMALL).color(col().muted),
+                ]
+                .spacing(3)
+                .width(Length::Fill),
+                notify,
+            ]
+            .spacing(14)
+            .align_y(Alignment::Center),
+        );
 
         body = body.push(
             row![
