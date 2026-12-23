@@ -14,6 +14,7 @@ FILES=(
   "ideapad-control.desktop|/usr/share/applications/ideapad-control.desktop|0644"
   "ideapad-control.svg|/usr/share/icons/hicolor/scalable/apps/ideapad-control.svg|0644"
   "ideapad-controld.service|/etc/systemd/system/ideapad-controld.service|0644"
+  "ideapad-control-notify.service|/etc/systemd/user/ideapad-control-notify.service|0644"
   "org.ideapadcontrol.Daemon1.conf|/etc/dbus-1/system.d/org.ideapadcontrol.Daemon1.conf|0644"
   "org.ideapadcontrol.policy|/usr/share/polkit-1/actions/org.ideapadcontrol.policy|0644"
   "completions/ideapad-control.bash|/usr/local/share/bash-completion/completions/ideapad-control|0644"

@@ -36,6 +36,21 @@ pub type SampleRow = (u64, f64, f64, f64, f64, f64, bool);
 /// (timestamp, full capacity Wh, design capacity Wh, cycle count or -1)
 pub type HealthRow = (u64, f64, f64, i64);
 
+/// Show a desktop notification through the session's notification server.
+/// `replaces` is the id of an earlier one to overwrite (0 for a new one); returns the new id.
+pub fn desktop_notify(replaces: u32, summary: &str, body: &str) -> Result<u32, String> {
+    const DEST: &str = "org.freedesktop.Notifications";
+    block_on(async {
+        let conn = Connection::session().await?;
+        let proxy = Proxy::new(&conn, DEST, "/org/freedesktop/Notifications", DEST).await?;
+        let actions: Vec<&str> = Vec::new();
+        let hints: std::collections::HashMap<&str, zbus::Variant<'_>> = std::collections::HashMap::new();
+        // -1: let the notification server pick how long it stays.
+        proxy.call("Notify", &("IdeaPad Control", replaces, "ideapad-control", summary, body, actions, hints, -1i32)).await
+    })
+    .map_err(err_text)
+}
+
 #[derive(Debug)]
 pub struct Client {
     proxy: Proxy<'static>,

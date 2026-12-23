@@ -1,6 +1,6 @@
 # fish completion for ideapad-control
 
-set -l __ic_cmds status report doctor controls set toggle cycle keybinds auto saver preset insights history
+set -l __ic_cmds status report doctor controls set toggle cycle keybinds auto saver notify preset insights history
 
 function __ic_values
     switch $argv[1]

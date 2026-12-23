@@ -53,6 +53,7 @@ lacks are hidden or marked "not available".
 |---|---|
 | **Auto power mode** (off by default) | Plugged in: saves your profile, boost and charge type, then switches to Performance, boost on, Fast charge. Unplugged: restores exactly what was saved, even after a crash or reboot. Never touches conservation mode. |
 | **Battery saver** (off by default) | On battery at 10, 20 or 30%: Power saver with boost off; plugging in restores your settings. Shares the saved snapshot with auto power mode, so the two cannot fight. |
+| **Notifications** (off by default) | A desktop notification when auto power mode or the battery saver switches, saying what is now applied. Enable with `systemctl --user enable --now ideapad-control-notify.service`. |
 | **After sleep** | Re-applies your saved settings (firmware can reset some) and the active rule. |
 | **Presets** | Named bundles. Built in: Travel / Max runtime, Docked at desk, Heavy build / Compute. Save your own in the window or CLI. One authorization applies the whole bundle, skips what the laptop lacks, orders steps safely and stops at the first failure. |
 | **Insights** | Kept 35 days: energy on battery (24 h / 7 d / 30 d), time on battery vs plugged in, draw per profile, daily energy, time left. Counted on battery only; sleep never counted. `insights --csv` exports it. |
@@ -60,7 +61,9 @@ lacks are hidden or marked "not available".
 | **This laptop** | Model, BIOS, kernel, CPU, memory, battery, drivers, supported controls. Serial numbers are never read. |
 | **Sensor browser** | Every reading the machine exposes, filterable; pin the ones you care about. |
 
-Auto power mode and the battery saver run in the daemon, so they work with the window closed.
+Auto power mode and the battery saver run in the daemon, so they work with the window closed. Notifications
+come from a separate user service (the root daemon cannot post to your desktop); disable it with
+`systemctl --user disable --now ideapad-control-notify.service` before uninstalling.
 
 ## Install
 
@@ -107,6 +110,7 @@ ideapad-control toggle cpu-boost          # flip an on/off control (also: fn-loc
 ideapad-control cycle profile             # next value (also: kbd-backlight, charge-type)
 ideapad-control auto on                   # maximum performance while plugged in (off to disable)
 ideapad-control saver on 20               # battery saver at 20% (off to disable)
+ideapad-control notify                    # notify on those switches (or enable the user service)
 ideapad-control preset apply "Gaming"     # one authorization for the whole bundle
 ideapad-control preset save "Gaming"      # store the current settings under a name
 ideapad-control preset save Gaming profile=performance cpu-boost=on   # or define one by hand

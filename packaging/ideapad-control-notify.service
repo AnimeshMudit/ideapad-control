@@ -1,0 +1,12 @@
+[Unit]
+Description=IdeaPad Control notifications for automatic power switches
+PartOf=graphical-session.target
+After=graphical-session.target
+
+[Service]
+ExecStart=/usr/local/bin/ideapad-control notify
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=graphical-session.target

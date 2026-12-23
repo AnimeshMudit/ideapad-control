@@ -54,6 +54,11 @@ package() {
   # The repo's units and launcher point at /usr/local/bin; packages install to /usr/bin.
   sed 's|/usr/local/bin|/usr/bin|g' packaging/ideapad-controld.service \
     | install -Dm644 /dev/stdin "$pkgdir/usr/lib/systemd/system/ideapad-controld.service"
+  # Not in releases up to 0.1.10.
+  if [ -f packaging/ideapad-control-notify.service ]; then
+    sed 's|/usr/local/bin|/usr/bin|g' packaging/ideapad-control-notify.service \
+      | install -Dm644 /dev/stdin "$pkgdir/usr/lib/systemd/user/ideapad-control-notify.service"
+  fi
   sed 's|/usr/local/bin|/usr/bin|g' packaging/ideapad-control.desktop \
     | install -Dm644 /dev/stdin "$pkgdir/usr/share/applications/ideapad-control.desktop"
 

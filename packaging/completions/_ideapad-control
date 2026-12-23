@@ -26,6 +26,7 @@ _ideapad_control() {
         'auto:maximum performance while plugged in'
         'saver:battery saver'
         'preset:bundles of settings'
+        'notify:desktop notifications for automatic switches'
         'insights:energy and usage summary'
         'history:sensor history as CSV'
     )
