@@ -148,7 +148,7 @@ impl App {
         let roles = self.roles();
         let fmt = |v: Option<f64>, unit: &str| v.map_or("n/a".to_string(), |v| format!("{v:.0} {unit}"));
         let charge = self.float(&roles.battery_label("charge")).map_or("n/a".to_string(), |v| format!("{v:.0}%"));
-        let status = self.text_of(&roles.battery_label("status")).to_lowercase();
+        let status = self.battery_status().to_lowercase();
         let draw = self.float(&roles.battery_label("power draw")).map(|w| format!(" · {w:.1} W")).unwrap_or_default();
         let left = self.time_left().map(|t| format!(" · about {t} left")).unwrap_or_default();
         let history = button(text("View history").size(theme::ty::SMALL).color(col().amber)).padding([3, 6]).style(theme::ghost).on_press(Message::OpenCharts);

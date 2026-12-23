@@ -54,12 +54,14 @@ pub struct State {
     busiest: Vec<(String, f64)>,
     results: Vec<Finished>,
     reading: bool,
+    /// The program list is a made-up sample (screenshots), so readings must not replace it.
+    sample_programs: bool,
     error: Option<String>,
 }
 
 impl Default for State {
     fn default() -> Self {
-        State { load: Load::One(None), core: None, secs: 30, run: None, now: None, busiest: Vec::new(), results: Vec::new(), reading: false, error: None }
+        State { load: Load::One(None), core: None, secs: 30, run: None, now: None, busiest: Vec::new(), results: Vec::new(), reading: false, sample_programs: false, error: None }
     }
 }
 
@@ -84,14 +86,17 @@ fn opt(v: Option<f64>, unit: &str) -> String {
 }
 
 impl State {
-    /// Made-up results, to screenshot how finished runs look (`--demo clock-results`).
+    /// Finished runs to screenshot (`--demo clock-results`): figures measured on an IdeaPad Slim 5,
+    /// and sample program names so a picture never shows what its taker is running.
     pub fn demo_results(&mut self) {
-        let r = |what: &str, mhz: f64, watts: f64| Finished {
+        let r = |what: &str, [peak, settled, average]: [f64; 3], watts: f64| Finished {
             what: what.into(),
-            summary: Summary { peak_mhz: mhz + 250.0, average_mhz: mhz + 20.0, settled_mhz: mhz, hottest_c: Some(100.0), average_watts: Some(watts) },
+            summary: Summary { peak_mhz: peak, average_mhz: average, settled_mhz: settled, hottest_c: Some(100.0), average_watts: Some(watts) },
             limit_mhz: 5090.0,
         };
-        self.results = vec![r("All cores · 90 s", 3150.0, 34.0), r("One core (cpu2) · 30 s", 4730.0, 23.0)];
+        self.results = vec![r("All cores · 8 s", [3860.0, 3150.0, 3180.0], 34.0), r("One core · 8 s", [4770.0, 4730.0, 4730.0], 23.0)];
+        self.busiest = [("Web browser", 24.0), ("Code editor", 11.0), ("Music player", 4.0), ("IdeaPad Control (this app)", 2.0)].map(|(n, p)| (n.to_string(), p)).to_vec();
+        self.sample_programs = true;
     }
 
     pub fn running(&self) -> bool {
@@ -124,7 +129,7 @@ impl App {
         match msg {
             Msg::Read(now) => {
                 p.reading = false;
-                if let Some(before) = &p.now {
+                if let Some(before) = p.now.as_ref().filter(|_| !p.sample_programs) {
                     let secs = now.at.duration_since(before.at).as_secs_f64();
                     p.busiest = cpu::busiest(&before.procs, &now.procs, secs, SHOWN_PROGRAMS);
                 }
@@ -205,8 +210,7 @@ impl App {
     fn programs_panel(&self, lay: Layout) -> Element<'_, Message> {
         let head = lay.head("Busiest programs", "Share of one core. 100% is one core fully busy.", space::horizontal().width(0).into());
         let mut body = column![head].spacing(12);
-        // A full battery on the charger can report a trickle as "discharging"; that is not a draw.
-        let draw = self.float(&self.roles().battery_label("power draw")).filter(|w| *w >= 0.5);
+        let draw = self.float(&self.roles().battery_label("power draw"));
         body = body.push(match draw.filter(|_| self.discharging()) {
             Some(w) => info_tile("Drawing from the battery", format!("{w:.1} W")),
             None => info_tile("Drawing from the battery", "not discharging".into()),

@@ -1263,8 +1263,18 @@ impl App {
         self.client.is_some() && !self.busy && self.available(id)
     }
 
+    /// The battery's status, except that a full one on the charger can report a trickle as
+    /// "Discharging": under a watt at 99% or more is called "Full".
+    fn battery_status(&self) -> String {
+        let roles = self.roles();
+        let status = self.text_of(&roles.battery_label("status"));
+        let full = self.float(&roles.battery_label("charge")).is_some_and(|c| c >= 99.0);
+        let trickle = self.float(&roles.battery_label("power draw")).is_some_and(|w| w < 1.0);
+        if status == "Discharging" && full && trickle { "Full".into() } else { status }
+    }
+
     fn discharging(&self) -> bool {
-        self.text_of(&self.roles().battery_label("status")) == "Discharging"
+        self.battery_status() == "Discharging"
     }
 
     fn snapshot_text(&self) -> String {
@@ -1713,7 +1723,7 @@ impl App {
     fn metrics_page(&self, lay: Layout) -> Element<'_, Message> {
         let fmt = |v: Option<f64>, unit: &str, prec: usize| v.map_or("n/a".to_string(), |v| format!("{v:.prec$} {unit}"));
         let batt_sub = {
-            let s = self.text_of(&self.roles().battery_label("status"));
+            let s = self.battery_status();
             match self.float(&self.roles().battery_label("power draw")) {
                 Some(w) => format!("{s} · {w:.1} W"),
                 None => s,
@@ -2280,6 +2290,18 @@ mod tests {
                 Reading::float("Battery", "BAT0 full capacity", 60.0, "Wh"),
             ],
         )]
+    }
+
+    #[test]
+    fn a_full_battery_trickling_on_the_charger_is_not_called_discharging() {
+        use ideapad_control_core::Reading;
+        let mut a = app();
+        let mut report = battery_report("Discharging", 100.0);
+        report[0].1.push(Reading::float("Battery", "BAT0 power draw", 0.1, "W"));
+        a.report = report;
+        assert!(!a.discharging());
+        a.report = battery_report("Discharging", 100.0); // no draw reported: believe the status
+        assert!(a.discharging());
     }
 
     #[test]
