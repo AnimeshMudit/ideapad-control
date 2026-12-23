@@ -9,7 +9,7 @@ charging, automatic power modes, live graphs and battery-wear tracking.
 ![Overview, full screen](docs/screenshots/overview.png)
 
 > **Not affiliated with Lenovo or AMD.** It only talks to standard Linux kernel interfaces.
-> **Status: early (0.1).** Tested on one machine: IdeaPad Slim 5 14AKP10, Ryzen AI 7, CachyOS, Hyprland.
+> **Status: early (0.2).** Tested on one machine: IdeaPad Slim 5 14AKP10, Ryzen AI 7, CachyOS, Hyprland.
 > Other IdeaPads on the mainline `ideapad-laptop` driver should work (see [Other laptops](#other-laptops)); please report what you find.
 
 ## Contents
@@ -22,11 +22,14 @@ Full-screen captures (1920×1200) made by the app itself.
 
 <table>
 <tr>
+<td width="50%"><a href="docs/screenshots/performance.png"><img src="docs/screenshots/performance.png" alt="Performance page"></a><br><b>Performance</b>: clocks, busy programs and the clock test.</td>
 <td width="50%"><a href="docs/screenshots/controls.png"><img src="docs/screenshots/controls.png" alt="Controls page"></a><br><b>Controls</b>: every setting, each with a "?" in plain words.</td>
-<td width="50%"><a href="docs/screenshots/insights.png"><img src="docs/screenshots/insights.png" alt="Insights page"></a><br><b>Insights</b>: temperature, power and charge history, or every reading.</td>
 </tr>
 <tr>
+<td width="50%"><a href="docs/screenshots/insights.png"><img src="docs/screenshots/insights.png" alt="Insights page"></a><br><b>Insights</b>: temperature, power and charge history, or every reading.</td>
 <td width="50%"><a href="docs/screenshots/shortcuts.png"><img src="docs/screenshots/shortcuts.png" alt="Shortcuts page"></a><br><b>Shortcuts</b>: put an action or any command on a Hyprland key.</td>
+</tr>
+<tr>
 <td width="50%"><a href="docs/screenshots/settings.png"><img src="docs/screenshots/settings.png" alt="Settings page"></a><br><b>Settings</b>: health checks, appearance, motion, keys, glossary.</td>
 </tr>
 </table>
